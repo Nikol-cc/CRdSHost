@@ -1,0 +1,2 @@
+# CRdSHost
+for claude\codex
