@@ -1,2 +1,97 @@
-# CRdSHost
-for claude\codex
+# CRdS 上位机（CRdSHost）
+
+基于 C++ / Qt 的 CRdS 设备上位机，走以太网 TCP/UDP，第一版做两件事：**实时数据监控曲线**和**日志采集与导出**。
+
+CRdS 正式协议还没定，现在用的是一个**占位协议 v0**（格式见下文），通信、界面、录制都已经和协议解耦，协议定了只需要换掉解析层。
+
+## 编译
+
+需要 Qt 5.15+ 或 Qt 6.x（Widgets、Network 模块），CMake 3.16+，支持 C++17 的编译器。
+
+```bash
+cmake -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.x/gcc_64     # Windows 例: C:/Qt/6.7.2/msvc2019_64
+cmake --build build --config Release
+```
+
+也可以直接用 Qt Creator 打开 `CMakeLists.txt`。Windows 下发布时用 `windeployqt CRdSHost.exe` 拷贝依赖。
+
+### 本机没装 Qt：用 GitHub Actions 出可执行文件
+
+工程自带 `.github/workflows/build.yml`，推到 GitHub 后自动编译：
+
+- 每次 push：在仓库 **Actions** 页面对应运行的 **Artifacts** 里下载 `CRdSHost-windows-x64`，解压后双击 `CRdSHost.exe` 即可运行（Qt 库和 VC 运行库已打包，无需安装 Qt）
+- 推送 `v*` 标签（如 `git tag v0.1.0 && git push --tags`）：额外在 **Releases** 里发布 `CRdSHost-windows-x64.zip`
+- Linux 任务同时编译一次，可作为编译检查
+
+## 不接设备先跑起来
+
+`tools/crds_sim.py` 是一个设备模拟器，只依赖 Python 标准库：
+
+```bash
+python3 tools/crds_sim.py                       # TCP 服务端，端口 9000，5 通道 200Hz
+python3 tools/crds_sim.py --rate 1000 --channels 8 --garbage 0.02   # 加垃圾字节/坏 CRC，测重同步
+python3 tools/crds_sim.py --udp --port 9000 --host 127.0.0.1 --host-port 9001
+```
+
+上位机里选"TCP 客户端"，地址 `127.0.0.1`，端口 `9000`，点连接即可看到曲线和日志。
+
+## 功能
+
+- **连接**：TCP 客户端（断线 2 秒自动重连、3 秒连接超时）或 UDP（绑定本地端口 ⇄ 设备 IP:端口）；每秒发一次心跳
+- **实时曲线**：多通道、勾选显示、通道改名；滚轮缩放时间窗口，拖动平移（自动暂停），双击回到实时；悬停显示十字线和各通道数值；Y 轴可自动或手动；点数多时按像素列做 min/max 抽稀，长窗口也流畅
+- **日志**：设备日志和上位机自身事件（连接、协议错误等）放在同一张表里，按级别 / 来源 / 关键字过滤，导出当前筛选结果为 CSV 或 TXT
+- **录制**：一键开始/停止，数据存 `data_时间.csv`，日志存 `log_时间.txt`（UTF-8 带 BOM，Excel 打开中文不乱码），每秒刷盘
+- **原始报文**：收发十六进制视图，可手动发送十六进制数据，方便和下位机联调
+- 状态栏：连接状态、接收字节数、帧率、错误帧数、录制状态；常用设置保存在 QSettings
+
+## 代码结构
+
+```
+src/
+  core/Types.h                数据帧 DataFrame、日志 LogEntry（与协议无关）
+  core/DataStore.*            曲线数据环形缓存（每通道默认 20 万点）
+  core/Recorder.*             CSV / TXT 录制
+  protocol/IProtocol.h        协议接口：feed(字节) -> dataFrame / logEntry / frameError 信号
+  protocol/PlaceholderProtocol.*  占位协议 v0 实现（拆包、粘包、CRC 校验）
+  protocol/Crc16.h            CRC16-Modbus
+  link/DeviceLink.*           TCP/UDP 收发、重连、心跳，运行在独立线程
+  ui/MainWindow.*             主界面，界面刷新按 30fps 批量进行
+  ui/PlotWidget.*             纯 QPainter 实时曲线控件（不依赖 Qt Charts / QCustomPlot）
+  ui/LogModel.*               日志表模型与过滤
+tools/crds_sim.py             设备模拟器
+```
+
+线程模型：`DeviceLink` 和协议对象都在工作线程里，收到数据后直接解析，解析结果通过队列信号进入界面线程；界面线程把日志、报文先缓存，再由 33ms 定时器批量刷新，高频数据不会卡住界面。
+
+## 占位协议 v0
+
+```
+AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
+```
+
+- CRC16-Modbus（多项式 0xA001，初值 0xFFFF），覆盖 CMD、LEN、PAYLOAD
+- LEN 最大 4096；所有多字节字段小端
+
+| CMD | 方向 | 负载 |
+|---|---|---|
+| 0x01 数据 | 设备→上位机 | `u32 设备时间(ms)` + `u8 通道数 N` + `N × float32` |
+| 0x02 日志 | 设备→上位机 | `u8 级别(0 DEBUG / 1 INFO / 2 WARN / 3 ERROR)` + UTF-8 文本 |
+| 0x10 心跳 | 双向 | 无，例: `AA 55 10 00 00 70 05` |
+
+曲线横轴用设备时间戳的增量（点间距真实，不受 TCP 批量到达影响）；设备时间跳变超过 60 秒（如设备重启）时以本机时间重新对齐。
+
+## 换成 CRdS 正式协议
+
+1. 新建 `src/protocol/CrdsProtocol.h/.cpp`，继承 `IProtocol`，实现 `feed()` / `reset()` / `name()`，需要心跳就实现 `encodeHeartbeat()`
+2. 在 `feed()` 里把报文解析成 `DataFrame`（数据）或 `LogEntry`（日志）后 `emit`，异常时 `emit frameError(...)`
+3. 在 `MainWindow.cpp` 里把 `new PlaceholderProtocol` 换成 `new CrdsProtocol`，并加到 `CMakeLists.txt`
+4. 同步修改 `tools/crds_sim.py` 的组帧函数，继续用模拟器测试
+
+如果正式协议的数据不是"一帧多通道浮点"，比如不同命令带不同数据项，可以在协议层把各数据项映射到固定通道号，界面不用改。
+
+## 后续可以加的
+
+- 通道名称/单位/缩放系数的配置文件（随协议一起定）
+- 录制文件按大小或时间自动分卷
+- 打开历史 CSV 回放曲线
+- 参数下发、远程升级等功能页
