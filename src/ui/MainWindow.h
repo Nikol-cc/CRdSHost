@@ -42,6 +42,7 @@ private slots:
     void onModeChanged(int index);
     void onConnectionChanged(bool connected, const QString &desc);
     void onLinkClosed(quint64 attempt, const QString &reason);
+    void onDataStall(bool stalled);
     void onDataFrame(const DataFrame &f);
     void onLogEntry(const LogEntry &e);
     void onFrameError(const QString &msg);
@@ -63,6 +64,7 @@ private:
     void buildStatusBar();
     void setInputsEnabled(bool enabled);
     void addLocalLog(LogLevel level, const QString &text);
+    void refreshConnStatus();
     QString channelName(int ch) const;
     void loadSettings();
     void saveSettings();
@@ -72,6 +74,8 @@ private:
     DeviceLink *m_link = nullptr;
     bool m_linkOpen = false;
     bool m_connected = false;
+    bool m_dataStalled = false;
+    QString m_connDesc;
     quint64 m_openAttempt = 0;   // 已投递的 openLink 次数，与 DeviceLink 的编号一一对应
 
     // 数据
