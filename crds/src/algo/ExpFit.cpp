@@ -114,6 +114,7 @@ FitResult fitExponential(const float *y, int n, double dt, const FitOptions &opt
     double rss = rssOf(y, n, p[0], p[1], opt.fitBaseline ? p[2] : B0);
     double lambda = 1e-3;
     int it = 0;
+    bool converged = false;
     for (; it < opt.maxIterations; ++it) {
         // 组正规方程 JᵀJ δ = Jᵀr
         double JTJ[3][3] = {};
@@ -162,12 +163,16 @@ FitResult fitExponential(const float *y, int n, double dt, const FitOptions &opt
             }
             lambda *= 10.0;
         }
-        if (!improved)
-            break;  // 已在极小值附近
+        if (!improved) {
+            converged = true;  // 任何方向都无法再降低残差：已在极小值
+            break;
+        }
         const double rel = (rss - newRss) / std::max(rss, std::numeric_limits<double>::min());
         rss = newRss;
-        if (rel < opt.tolerance)
+        if (rel < opt.tolerance) {
+            converged = true;
             break;
+        }
     }
 
     const double A = p[0], k = p[1], B = opt.fitBaseline ? p[2] : B0;
@@ -203,7 +208,8 @@ FitResult fitExponential(const float *y, int n, double dt, const FitOptions &opt
         }
     });
 
-    res.ok = A > 0.0;
+    res.converged = converged;
+    res.ok = A > 0.0 && converged;
     res.A = A;
     res.tau = dt / k;
     res.B = B;
@@ -219,7 +225,9 @@ FitResult fitExponential(const float *y, int n, double dt, const FitOptions &opt
             res.tauStdErr = dt * kStd / (k * k);  // dτ = dt·dk/k²
         }
     }
-    if (!res.ok)
+    if (!converged)
+        res.why = "拟合未收敛（达到迭代上限，拟合区间可能相对衰荡时间太短）";
+    else if (!res.ok)
         res.why = "拟合幅值非正";
     return res;
 }

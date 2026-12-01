@@ -27,7 +27,8 @@ bool Averager::add(const Record &r, Record &out)
 {
     const bool sameGroup = m_have > 0 && r.signal.size() == m_first.signal.size()
                            && r.scanIndex == m_first.scanIndex && r.scanCycle == m_first.scanCycle
-                           && r.preTrigger == m_first.preTrigger && r.dt == m_first.dt;
+                           && r.preTrigger == m_first.preTrigger && r.dt == m_first.dt
+                           && r.configVersion == m_first.configVersion;
     if (m_have > 0 && !sameGroup)
         reset();
 

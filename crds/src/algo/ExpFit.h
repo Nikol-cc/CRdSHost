@@ -26,6 +26,7 @@ struct FitResult {
     double snr = 0.0;        // A / sigma
     double tauStdErr = 0.0;  // τ 的标准误（由协方差矩阵估计）s
     int iterations = 0;
+    bool converged = false;  // 达到迭代上限仍未收敛时为 false，此时 ok 也为 false
     int points = 0;
     std::vector<float> model;
     std::vector<float> residual;

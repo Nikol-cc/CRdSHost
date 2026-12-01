@@ -46,11 +46,12 @@ void SimDigitizer::close()
     m_opened = false;
 }
 
-void SimDigitizer::setSimParams(const SimParams &p)
+uint64_t SimDigitizer::setSimParams(const SimParams &p)
 {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_params = p;
     m_paramsDirty = true;
+    return ++m_paramsVersion;
 }
 
 SimParams SimDigitizer::simParams() const
@@ -150,10 +151,12 @@ void SimDigitizer::run()
     using clock = std::chrono::steady_clock;
     AcqConfig cfg;
     SimParams p;
+    uint64_t version = 0;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         cfg = m_cfg;
         p = m_params;
+        version = m_paramsVersion;
         m_paramsDirty = false;
     }
     SimModel model(p);
@@ -171,6 +174,7 @@ void SimDigitizer::run()
             if (m_paramsDirty) {
                 const bool scanChanged = p.scan != m_params.scan;
                 p = m_params;
+                version = m_paramsVersion;
                 model.setParams(p);
                 m_paramsDirty = false;
                 if (scanChanged) {
@@ -214,6 +218,7 @@ void SimDigitizer::run()
             r.hostTimeMs = nowMs();
             r.scanIndex = p.scan ? scanIndex : -1;
             r.scanCycle = scanCycle;
+            r.configVersion = version;
             m_trueTau = model.trueTau(nu, t_s);
             m_trueConc = model.trueConcentration(t_s);
             if (m_onRecord)

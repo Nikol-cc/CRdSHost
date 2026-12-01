@@ -37,6 +37,7 @@ struct Record {
     double wavenumber = 0.0;    // 当前激光波数 cm^-1
     int scanIndex = -1;         // 扫描点序号；-1 表示固定波长
     uint64_t scanCycle = 0;     // 扫描周期序号
+    uint64_t configVersion = 0; // 采集/仿真参数版本：参数每改一次加 1，用来切分新旧数据
     std::vector<float> signal;  // 光电信号 V
     std::vector<float> ttl;     // 触发通道 V
 };

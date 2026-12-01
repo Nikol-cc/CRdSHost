@@ -94,7 +94,7 @@ private:
 };
 
 // ---- 叠加平均 ----
-// 波数（scanIndex/scanCycle）或波形长度变化时，丢弃未凑满的部分，保证一组平均只含同一条件的数据
+// 波数（scanIndex/scanCycle）、参数版本或波形长度变化时，丢弃未凑满的部分，保证一组平均只含同一条件的数据
 class Averager {
 public:
     void setCount(int n);

@@ -25,7 +25,8 @@ public:
     bool running() const override { return m_running.load(); }
 
     // 运行中可随时修改，下一条波形生效（线程安全）
-    void setSimParams(const SimParams &p);
+    // 返回本次设置对应的参数版本号；之后生成的波形 Record::configVersion 都不小于它
+    uint64_t setSimParams(const SimParams &p);
     SimParams simParams() const;
 
     // 仿真真值（用于界面对照和测试）
@@ -38,6 +39,7 @@ private:
     mutable std::mutex m_mutex;
     SimParams m_params;
     bool m_paramsDirty = true;
+    uint64_t m_paramsVersion = 0;
     AcqConfig m_cfg;
     bool m_opened = false;
     std::atomic<bool> m_running{false};
