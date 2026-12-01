@@ -8,6 +8,7 @@
 #include <iterator>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "core/DataStore.h"
 
@@ -212,11 +213,14 @@ void PlotWidget::paintEvent(QPaintEvent *)
     auto X = [&](double t) { return pr.left() + (t - left) / m_window * pr.width(); };
     auto Y = [&](double v) { return pr.bottom() - (v - lo) / (hi - lo) * pr.height(); };
 
-    // 2. 网格和刻度
+    // 2. 网格和刻度（整数下标计数，刻度值 = k × 步长，避免浮点累加误差）
     p.setPen(QPen(kGrid, 1, Qt::DotLine));
     const double xs = niceStep(m_window, qMax(2, int(pr.width() / 90)));
     const int xd = decimalsFor(xs);
-    for (double t = std::ceil(left / xs) * xs; t <= right + 1e-9; t += xs) {
+    const long long xFirst = static_cast<long long>(std::ceil(left / xs));
+    const long long xLast = static_cast<long long>(std::floor((right + 1e-9) / xs));
+    for (long long k = xFirst; k <= xLast; ++k) {
+        const double t = static_cast<double>(k) * xs;
         const double x = X(t);
         p.setPen(QPen(kGrid, 1, Qt::DotLine));
         p.drawLine(QPointF(x, pr.top()), QPointF(x, pr.bottom()));
@@ -226,7 +230,10 @@ void PlotWidget::paintEvent(QPaintEvent *)
     }
     const double ys = niceStep(hi - lo, qMax(2, int(pr.height() / 40)));
     const int yd = decimalsFor(ys);
-    for (double v = std::ceil(lo / ys) * ys; v <= hi + 1e-12; v += ys) {
+    const long long yFirst = static_cast<long long>(std::ceil(lo / ys));
+    const long long yLast = static_cast<long long>(std::floor((hi + 1e-12) / ys));
+    for (long long k = yFirst; k <= yLast; ++k) {
+        const double v = static_cast<double>(k) * ys;
         const double y = Y(v);
         p.setPen(QPen(kGrid, 1, Qt::DotLine));
         p.drawLine(QPointF(pr.left(), y), QPointF(pr.right(), y));
@@ -293,7 +300,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
             lines << QStringLiteral("%1  %2").arg(channelName(ch)).arg(m_store->lastValue(ch), 0, 'g', 6);
         }
         int w = 0;
-        for (const QString &l : lines)
+        for (const QString &l : std::as_const(lines))
             w = qMax(w, fm.horizontalAdvance(l));
         const int lh = fm.height() + 2;
         QRectF box(pr.left() + 8, pr.top() + 8, w + 30, lh * lines.size() + 8);
@@ -343,7 +350,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
             chs << ch;
         }
         int w = 0;
-        for (const QString &l : lines)
+        for (const QString &l : std::as_const(lines))
             w = qMax(w, fm.horizontalAdvance(l));
         const int lh = fm.height() + 1;
         QRectF box(m_hover.x() + 12, m_hover.y() + 12, w + 12, lh * lines.size() + 8);
