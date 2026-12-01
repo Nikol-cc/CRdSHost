@@ -1,7 +1,8 @@
-// 参数页：采集、预处理、拟合报警、物理常量、仿真、存储（规格书 3.2-3、3.4）
+// 参数页：采集卡、采集、预处理、拟合报警、物理常量、仿真、存储（规格书 3.2-1、3.2-3、3.4）
 // 所有控件按 key 注册，整页参数可以存成 JSON 模板一键调取（规格书 3.4-2）
 #pragma once
 
+#include "acq/DigitizerFactory.h"
 #include "acq/SimModel.h"
 #include "engine/CrdsEngine.h"
 
@@ -21,6 +22,7 @@ class ParamPage : public QWidget {
 public:
     explicit ParamPage(QWidget *parent = nullptr);
 
+    crds::DigitizerChoice digitizerChoice() const;
     crds::AcqConfig acqConfig() const;
     crds::ProcParams procParams() const;
     crds::SimParams simParams() const;
@@ -36,7 +38,8 @@ public:
 
 signals:
     void applyRequested();
-    void simParamsChanged();     // 仿真参数（含故障注入）改动后立即生效
+    void simParamsChanged();      // 仿真参数（含故障注入）改动后立即生效
+    void listDevicesRequested();  // 点了“查找设备”
 
 private:
     QDoubleSpinBox *dbl(QFormLayout *f, const QString &key, const QString &label, double lo, double hi, double val,
@@ -52,8 +55,12 @@ private:
 
     void saveTemplate();
     void loadTemplate();
+    void updateDeviceWidgets();  // 仿真卡时禁用序列号等 NI 专用控件
 
     QMap<QString, QWidget *> m_fields;
+    QComboBox *m_devKind = nullptr;
+    QLineEdit *m_devSerial = nullptr;
+    QCheckBox *m_devTtlWave = nullptr;
     QComboBox *m_edge = nullptr;
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;

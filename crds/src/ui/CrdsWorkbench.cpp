@@ -11,6 +11,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
+#include <QStringList>
 #include <QTabWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -77,6 +78,7 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     connect(m_engine, &CrdsEngineQt::faultRaised, this, &CrdsWorkbench::onFault);
     connect(m_engine, &CrdsEngineQt::logMessage, this, &CrdsWorkbench::appendLog);
     connect(m_params, &ParamPage::applyRequested, this, &CrdsWorkbench::applyParams);
+    connect(m_params, &ParamPage::listDevicesRequested, this, &CrdsWorkbench::showDevices);
     connect(m_params, &ParamPage::simParamsChanged, this, [this] {
         if (crds::SimDigitizer *sim = m_engine->simDigitizer())
             sim->setSimParams(currentSimParams());  // 标定期间保持空腔覆盖
@@ -113,8 +115,52 @@ void CrdsWorkbench::applyParams()
         appendLog(1, u("参数已应用（采集参数需停止后重新开始才生效）"));
 }
 
+bool CrdsWorkbench::ensureDigitizer()
+{
+    if (m_engine->running())
+        return true;  // 采集中不切换（自检、开始按钮此时本来就禁用）
+    const crds::DigitizerChoice choice = m_params->digitizerChoice();
+    if (crds::sameDigitizerChoice(choice, m_engine->digitizerChoice()))
+        return true;
+    QString err;
+    if (!m_engine->setDigitizer(choice, &err)) {
+        const QString cur = QString::fromStdString(m_engine->engine().digitizer()->model());
+        appendLog(3, u("切换采集卡失败：%1").arg(err));
+        QApplication::beep();
+        QMessageBox::warning(this, u("无法切换采集卡"), u("%1\n\n当前仍使用：%2").arg(err, cur));
+        return false;
+    }
+    appendLog(1, u("已切换采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
+    applyParams();  // 换成仿真卡时要重新下发仿真参数
+    return true;
+}
+
+void CrdsWorkbench::showDevices()
+{
+    QString err;
+    const auto devs = m_engine->listDaqmxDevices(m_params->digitizerChoice(), &err);
+    if (!err.isEmpty()) {
+        QMessageBox::warning(this, u("查找 NI 设备"), err);
+        return;
+    }
+    if (devs.empty()) {
+        QMessageBox::information(this, u("查找 NI 设备"), u("NI-DAQmx 驱动已加载，但未找到任何设备"));
+        return;
+    }
+    QStringList lines;
+    for (const auto &d : devs)
+        lines << u("%1    %2    S/N 0x%3")
+                     .arg(QString::fromStdString(d.name), QString::fromStdString(d.product),
+                          QString::number(d.serial, 16).toUpper());
+    appendLog(1, u("NI-DAQmx 设备：%1").arg(lines.join(u("；"))));
+    QMessageBox::information(this, u("查找 NI 设备"),
+                             lines.join(QLatin1Char('\n')) + u("\n\n把要用的序列号（含 0x）填到“序列号”一栏"));
+}
+
 bool CrdsWorkbench::runSelfTest(bool quietIfOk)
 {
+    if (!ensureDigitizer())
+        return false;
     const auto items = m_engine->engine().selfTest(m_params->acqConfig());
     bool allOk = true;
     QStringList lines;
@@ -135,6 +181,8 @@ bool CrdsWorkbench::runSelfTest(bool quietIfOk)
 
 void CrdsWorkbench::startAcq()
 {
+    if (!ensureDigitizer())
+        return;
     applyParams();
     if (!runSelfTest(true))
         return;

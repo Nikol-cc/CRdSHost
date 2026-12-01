@@ -31,6 +31,8 @@ signals:
 
 private:
     void applyParams();
+    bool ensureDigitizer();  // 参数页选的采集卡与当前不同时重建；失败弹窗并保留原采集卡
+    void showDevices();      // “查找设备”：列出 NI-DAQmx 设备
     bool runSelfTest(bool quietIfOk);
     void startAcq();
     void stopAcq();

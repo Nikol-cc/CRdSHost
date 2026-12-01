@@ -2,6 +2,7 @@
 
 CrdsEngineQt::CrdsEngineQt(QObject *parent) : QObject(parent)
 {
+    // 启动时默认仿真卡；参数页选了 NI 卡时，工作台在自检 / 开始采集前再切换
     auto sim = std::make_unique<crds::SimDigitizer>();
     m_sim = sim.get();
     m_engine.setDigitizer(std::move(sim));
@@ -52,6 +53,39 @@ CrdsEngineQt::~CrdsEngineQt()
     m_timer.stop();
     m_engine.stop();
     m_engine.stopRecording();
+}
+
+bool CrdsEngineQt::setDigitizer(const crds::DigitizerChoice &choice, QString *err)
+{
+    if (m_engine.running()) {
+        if (err)
+            *err = QString::fromUtf8("采集中不能更换采集卡，请先停止");
+        return false;
+    }
+    if (m_engine.digitizer() && crds::sameDigitizerChoice(choice, m_choice))
+        return true;
+    std::string e;
+    std::unique_ptr<crds::IDigitizer> d = m_factory.create(choice, &e);
+    if (!d) {
+        if (err)
+            *err = QString::fromStdString(e);
+        return false;
+    }
+    crds::IDigitizer *raw = d.get();
+    m_engine.setDigitizer(std::move(d));  // 旧采集卡在这里停止并析构
+    m_sim = choice.kind == crds::DigitizerKind::Sim ? static_cast<crds::SimDigitizer *>(raw) : nullptr;
+    m_choice = choice;
+    return true;
+}
+
+std::vector<crds::DaqmxDigitizer::DeviceInfo> CrdsEngineQt::listDaqmxDevices(const crds::DigitizerChoice &choice,
+                                                                             QString *err)
+{
+    std::string e;
+    auto devs = m_factory.listDaqmxDevices(choice.daqmxLibrary, &e);
+    if (!e.empty() && err)
+        *err = QString::fromStdString(e);
+    return devs;
 }
 
 bool CrdsEngineQt::start(const crds::AcqConfig &cfg, QString *err)

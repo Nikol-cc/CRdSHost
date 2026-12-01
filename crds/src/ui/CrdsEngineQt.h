@@ -2,6 +2,7 @@
 // 所有信号都在界面线程发出，接收方不用考虑线程安全。
 #pragma once
 
+#include "acq/DigitizerFactory.h"
 #include "acq/SimDigitizer.h"
 #include "engine/CrdsEngine.h"
 
@@ -13,6 +14,7 @@
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 class CrdsEngineQt : public QObject {
     Q_OBJECT
@@ -21,8 +23,15 @@ public:
     ~CrdsEngineQt() override;
 
     crds::CrdsEngine &engine() { return m_engine; }
-    // 仿真卡；以后接 NI 卡时为 nullptr
+    // 当前是仿真卡时返回它，接 NI 卡时为 nullptr
     crds::SimDigitizer *simDigitizer() const { return m_sim; }
+
+    // 更换采集卡（只能在停止状态调用）。选择与当前相同则什么都不做。
+    // 失败时保留原采集卡，err 写明原因
+    bool setDigitizer(const crds::DigitizerChoice &choice, QString *err);
+    const crds::DigitizerChoice &digitizerChoice() const { return m_choice; }
+    // 枚举 NI-DAQmx 设备（驱动库路径取自 choice）；失败时返回空并写 err
+    std::vector<crds::DaqmxDigitizer::DeviceInfo> listDaqmxDevices(const crds::DigitizerChoice &choice, QString *err);
 
     bool start(const crds::AcqConfig &cfg, QString *err);
     void stop();
@@ -41,6 +50,8 @@ private:
     void drain();
 
     crds::CrdsEngine m_engine;
+    crds::DigitizerFactory m_factory;
+    crds::DigitizerChoice m_choice;
     crds::SimDigitizer *m_sim = nullptr;
     QTimer m_timer;
     int m_statsTick = 0;

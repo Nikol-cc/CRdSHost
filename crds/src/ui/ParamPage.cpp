@@ -59,8 +59,35 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     const crds::ProcParams pp;
     const crds::SimParams sp;
 
+    // ---- 采集卡（规格书 3.2-1：按序列号识别、多卡切换）----
+    QFormLayout *f = group(left, u("采集卡"));
+    m_devKind = new QComboBox;
+    // 下标顺序固定（模板里存的是下标）：0 仿真卡，1 NI-DAQmx
+    m_devKind->addItem(u("仿真卡"), QString::fromLatin1(crds::digitizerKindKey(crds::DigitizerKind::Sim)));
+    m_devKind->addItem(u("NI-DAQmx（PCIe-6363 样机）"),
+                       QString::fromLatin1(crds::digitizerKindKey(crds::DigitizerKind::Daqmx)));
+    m_fields.insert(QStringLiteral("dev.kind"), m_devKind);
+    f->addRow(u("类型"), m_devKind);
+    m_devSerial = new QLineEdit;
+    m_devSerial->setPlaceholderText(u("空 = 第一张卡；如 0x1A2B3C4D"));
+    m_devSerial->setToolTip(u("按 NI MAX 显示的十六进制序列号填写，建议加 0x 前缀"));
+    m_fields.insert(QStringLiteral("dev.serial"), m_devSerial);
+    auto *findDev = new QPushButton(u("查找设备"));
+    auto *serialRow = new QHBoxLayout;
+    serialRow->addWidget(m_devSerial, 1);
+    serialRow->addWidget(findDev);
+    f->addRow(u("序列号"), serialRow);
+    connect(findDev, &QPushButton::clicked, this, &ParamPage::listDevicesRequested);
+    m_devTtlWave = check(f, "dev.ttlWave", u("同时采 TTL 波形（ai1）"), false);
+    m_devTtlWave->setToolTip(u("TTL 始终接 PFI0 作触发；勾选后另用 ai1 采 TTL 波形供显示，"
+                               "6363 两路平分采样率，每路最高 0.5 MS/s"));
+    auto *devHint = new QLabel(u("更换后在“硬件自检”或“开始采集”时生效"));
+    devHint->setStyleSheet(QStringLiteral("color:#777;"));
+    f->addRow(QString(), devHint);
+    connect(m_devKind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { updateDeviceWidgets(); });
+
     // ---- 采集 ----
-    QFormLayout *f = group(left, u("采集参数"));
+    f = group(left, u("采集参数"));
     dbl(f, "acq.sampleRate", u("采样速率"), 0.001, 80.0, ac.sampleRate / 1e6, 3, u(" MSa/s"));
     integer(f, "acq.recordLength", u("单次采集点数"), 16, crds::kMaxRecordLength, ac.recordLength);
     integer(f, "acq.preTrigger", u("触发前点数"), 0, crds::kMaxRecordLength, ac.preTrigger);
@@ -177,6 +204,14 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     connect(load, &QPushButton::clicked, this, &ParamPage::loadTemplate);
 
     loadSettings();
+    updateDeviceWidgets();
+}
+
+void ParamPage::updateDeviceWidgets()
+{
+    const bool ni = m_devKind->currentIndex() == 1;
+    m_devSerial->setEnabled(ni);
+    m_devTtlWave->setEnabled(ni);
 }
 
 QDoubleSpinBox *ParamPage::dbl(QFormLayout *f, const QString &key, const QString &label, double lo, double hi,
@@ -251,6 +286,15 @@ double ParamPage::sci(const QString &key) const
 {
     auto *w = qobject_cast<QLineEdit *>(m_fields.value(key));
     return w ? QLocale::c().toDouble(w->text()) : 0.0;
+}
+
+crds::DigitizerChoice ParamPage::digitizerChoice() const
+{
+    crds::DigitizerChoice c;
+    c.kind = crds::digitizerKindFromKey(m_devKind->currentData().toString().toStdString());
+    c.serial = m_devSerial->text().trimmed().toStdString();
+    c.daqmx.acquireTtl = m_devTtlWave->isChecked();
+    return c;
 }
 
 crds::AcqConfig ParamPage::acqConfig() const
@@ -366,9 +410,11 @@ void ParamPage::fromJson(const QJsonObject &o)
             x2->setValue(it.value().toInt(x2->value()));
         else if (auto *x3 = qobject_cast<QCheckBox *>(w))
             x3->setChecked(it.value().toBool(x3->isChecked()));
-        else if (auto *x4 = qobject_cast<QComboBox *>(w))
-            x4->setCurrentIndex(it.value().toInt(x4->currentIndex()));
-        else if (auto *x5 = qobject_cast<QLineEdit *>(w))
+        else if (auto *x4 = qobject_cast<QComboBox *>(w)) {
+            const int idx = it.value().toInt(x4->currentIndex());
+            if (idx >= 0 && idx < x4->count())  // 越界的下标（模板来自更新的版本）保持原值
+                x4->setCurrentIndex(idx);
+        } else if (auto *x5 = qobject_cast<QLineEdit *>(w))
             x5->setText(it.value().toString(x5->text()));
     }
 }
