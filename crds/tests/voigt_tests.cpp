@@ -320,6 +320,73 @@ void testFitBadInput()
     }
 }
 
+// 回归（PR #36 审查 P2）：初值偏大时不能把阻尼造成的停滞当成收敛
+void testFitStagnation()
+{
+    std::printf("初值偏大：停滞不能判为成功\n");
+    // 审查给出的复现：[-1, 1] 上 401 点，A = 1e-9、ν0 = 0、γD = γL = 0.01、常数 1e-8，只给 γD 初值 0.1
+    std::vector<double> nu, y;
+    for (int i = 0; i < 401; ++i) {
+        const double v = -1.0 + 2.0 * i / 400;
+        nu.push_back(v);
+        y.push_back(1e-9 * profile(v, 0.0, 0.01, 0.01) + 1e-8);
+    }
+    {
+        VoigtFitOptions o;
+        o.gammaD = 0.1;
+        const VoigtFitResult r = fitVoigt(nu.data(), y.data(), 401, o);
+        // 修复前：ok = true、面积 1.828e-9（偏高 83%）、R² = 0.617
+        CHECK(r.ok);
+        CHECK(r.converged);
+        CHECK(nearRel(r.area, 1e-9, 1e-4));
+        CHECK(nearRel(r.gammaD, 0.01, 1e-3));
+        CHECK(r.r2 > 0.999999);
+        CHECK(r.optimality <= o.optimalityTolerance);
+        std::printf("  γD 初值 0.1：迭代 %d 次，A=%.6e，γD=%.6f，γL=%.6f\n", r.iterations, r.area, r.gammaD, r.gammaL);
+    }
+    // 各种初值：要么拟合正确，要么明确失败；不允许“成功”但结果错误
+    int okCount = 0, failCount = 0;
+    bool noFalseSuccess = true, failHasReason = true;
+    for (double g0 : {0.001, 0.003, 0.03, 0.1, 0.3, 1.0}) {
+        for (double l0 : {-1.0, 0.0, 0.1}) {
+            VoigtFitOptions o;
+            o.gammaD = g0;
+            o.gammaL = l0;
+            const VoigtFitResult r = fitVoigt(nu.data(), y.data(), 401, o);
+            if (r.ok) {
+                ++okCount;
+                if (!nearRel(r.area, 1e-9, 1e-3) || !(r.r2 > 0.9999)) {
+                    noFalseSuccess = false;
+                    std::printf("  错误的成功：γD0=%g γL0=%g A=%.4e R²=%.4f\n", g0, l0, r.area, r.r2);
+                }
+            } else {
+                ++failCount;
+                if (r.why.empty() || r.converged)
+                    failHasReason = false;
+            }
+        }
+    }
+    std::printf("  18 组初值：成功 %d，明确失败 %d\n", okCount, failCount);
+    CHECK(noFalseSuccess);
+    CHECK(failHasReason);
+    // 线宽初值比真实线宽大 100 倍：必须报失败（修复前报成功）
+    {
+        VoigtFitOptions o;
+        o.gammaD = 1.0;
+        const VoigtFitResult r = fitVoigt(nu.data(), y.data(), 401, o);
+        CHECK(!r.ok);
+        CHECK(!r.converged);
+        CHECK(r.optimality > o.optimalityTolerance);
+    }
+    // 正常拟合的收敛度量远小于门槛
+    {
+        const Synth s = makeLine(501, -1.5, 1.5, 1.0, 0.02, 0.1, 0.08, 0.1, 0.05, 0.05, 111);
+        const VoigtFitResult r = fitVoigt(s.nu.data(), s.y.data(), 501);
+        CHECK(r.ok);
+        CHECK(r.optimality < 1e-4);
+    }
+}
+
 void testStitch()
 {
     std::printf("多周期谱线拼接\n");
@@ -432,6 +499,7 @@ int main()
     testFitNoiseless();
     testFitNoisy();
     testFitBadInput();
+    testFitStagnation();
     testStitch();
     testEndToEnd();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
