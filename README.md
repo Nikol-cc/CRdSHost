@@ -50,6 +50,7 @@ python3 tools/crds_sim.py --udp --port 9000 --host 127.0.0.1 --host-port 9001
 
 - **连接**：TCP 客户端（断线 2 秒自动重连、3 秒连接超时）或 UDP（绑定本地端口 ⇄ 设备 IP:端口）；每秒发一次心跳
   - 连接失败时的界面行为：UDP 设备地址不是 IP、本地端口被占用等“打开即失败、不会再重试”的情况，按钮自动恢复为“连接”、输入框重新可编辑，状态栏红字显示原因，日志里有错误详情；TCP 连不上（拒绝、超时）或中途断开时，按钮保持“断开”，后台持续自动重连，点“断开”才停止
+  - 设备无响应：连接后 5 秒没有收到任何合法帧（数据、日志、心跳都算），日志记一条警告“设备无响应（5 秒未收到有效数据）”，状态栏连接状态变橙色并显示“（无数据）”；同一次无响应只告警一次；恢复收数后记一条“设备数据恢复”，状态栏恢复。TCP 下持续 15 秒无数据会主动断开，并按上面的规则自动重连；UDP 只提示不断开
 - **实时曲线**：多通道、勾选显示、通道改名；滚轮缩放时间窗口，拖动平移（自动暂停），双击回到实时；悬停显示十字线和各通道数值；Y 轴可自动或手动；点数多时按像素列做 min/max 抽稀，长窗口也流畅
 - **日志**：设备日志和上位机自身事件（连接、协议错误等）放在同一张表里，按级别 / 来源 / 关键字过滤，导出当前筛选结果为 CSV 或 TXT
 - **录制**：一键开始/停止，数据存 `data_时间.csv`，日志存 `log_时间.txt`（UTF-8 带 BOM，Excel 打开中文不乱码），每秒刷盘
@@ -66,7 +67,7 @@ src/
   protocol/IProtocol.h        协议接口：feed(字节) -> dataFrame / logEntry / frameError 信号
   protocol/PlaceholderProtocol.*  占位协议 v0 实现（拆包、粘包、CRC 校验）
   protocol/Crc16.h            CRC16-Modbus
-  link/DeviceLink.*           TCP/UDP 收发、重连、心跳，运行在独立线程；打开失败且不再重试时发 linkClosed
+  link/DeviceLink.*           TCP/UDP 收发、重连、心跳、设备无响应检测（dataStall），运行在独立线程；打开失败且不再重试时发 linkClosed
   ui/MainWindow.*             主界面，界面刷新按 30fps 批量进行
   ui/PlotWidget.*             纯 QPainter 实时曲线控件（不依赖 Qt Charts / QCustomPlot）
   ui/LogModel.*               日志表模型与过滤
@@ -98,7 +99,7 @@ AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
 ## 换成 CRdS 正式协议
 
 1. 新建 `src/protocol/CrdsProtocol.h/.cpp`，继承 `IProtocol`，实现 `feed()` / `reset()` / `name()`，需要心跳就实现 `encodeHeartbeat()`
-2. 在 `feed()` 里把报文解析成 `DataFrame`（数据）或 `LogEntry`（日志）后 `emit`，异常时 `emit frameError(...)`
+2. 在 `feed()` 里把报文解析成 `DataFrame`（数据）或 `LogEntry`（日志）后 `emit`，每个合法帧还要 `emit frameReceived(cmd)`（设备无响应检测靠它），异常时 `emit frameError(...)`
 3. 在 `MainWindow.cpp` 里把 `new PlaceholderProtocol` 换成 `new CrdsProtocol`，并加到 `CMakeLists.txt` 的 `host_core` 源文件列表
 4. 同步修改 `tools/crds_sim.py` 的组帧函数，继续用模拟器测试
 
