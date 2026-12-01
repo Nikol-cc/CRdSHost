@@ -28,6 +28,7 @@ constexpr int32 Val_RSE = 10083;
 constexpr int32 Val_NRSE = 10078;
 constexpr int32 Val_Diff = 10106;
 constexpr bool32 Val_GroupByChannel = 0;
+constexpr bool32 Val_GroupByScanNumber = 1;  // 交错存放：s0c0 s0c1 s1c0 …，部分读取时布局也明确
 
 // 用到的错误码（负数为错误，正数为警告）
 constexpr int32 Err_SamplesNotYetAvailable = -200284;  // 读超时：等不到触发 / 数据

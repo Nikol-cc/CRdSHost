@@ -31,18 +31,24 @@ std::string hexSerial(uint32_t v)
     return buf;
 }
 
-// 用户输入的序列号可以是 NI MAX 里显示的十六进制（可带 0x），也可以是十进制
+// 用户输入的序列号：带 0x 前缀只按十六进制匹配；不带前缀时十六进制（NI MAX 显示的形式）或十进制都算匹配，
+// 若因此同时匹配多张卡，由 open() 报“有歧义”而不是任选一张
 bool serialMatches(const std::string &input, uint32_t serial)
 {
     std::string s = toLower(input);
     s.erase(std::remove(s.begin(), s.end(), ' '), s.end());
-    if (s.rfind("0x", 0) == 0)
+    const bool explicitHex = s.rfind("0x", 0) == 0;
+    if (explicitHex)
         s = s.substr(2);
     if (s.empty())
         return false;
-    if (s == toLower(hexSerial(serial)))
+    std::string hex = toLower(hexSerial(serial));
+    // 允许前导零：0x01020304 与 1020304 等价
+    std::string sNoZero = s;
+    sNoZero.erase(0, std::min(sNoZero.find_first_not_of('0'), sNoZero.size() - 1));
+    if (sNoZero == hex)
         return true;
-    return s == std::to_string(serial);
+    return !explicitHex && s == std::to_string(serial);
 }
 
 } // namespace
@@ -124,9 +130,22 @@ bool DaqmxDigitizer::open(const std::string &serial, std::string *err)
     if (serial.empty()) {
         pick = &devs.front();
     } else {
+        std::vector<const DeviceInfo *> hits;
         for (const DeviceInfo &d : devs)
             if (serialMatches(serial, d.serial))
-                pick = &d;
+                hits.push_back(&d);
+        if (hits.size() > 1) {
+            std::ostringstream os;
+            os << "序列号 " << serial << " 有歧义（同时匹配";
+            for (const DeviceInfo *d : hits)
+                os << " " << d->name << "(S/N " << hexSerial(d->serial) << ")";
+            os << "），请按 NI MAX 显示的十六进制加 0x 前缀输入";
+            if (err)
+                *err = os.str();
+            return false;
+        }
+        if (!hits.empty())
+            pick = hits.front();
     }
     if (!pick) {
         std::ostringstream os;
@@ -281,7 +300,7 @@ std::vector<SelfTestItem> DaqmxDigitizer::selfTest(const AcqConfig &cfg)
     daqmx::int32 got = 0;
     daqmx::int32 rc = m_api->StartTask(m_task);
     if (rc >= 0)
-        rc = m_api->ReadAnalogF64(m_task, cfg.recordLength, m_opt.readTimeoutS, daqmx::Val_GroupByChannel, buf.data(),
+        rc = m_api->ReadAnalogF64(m_task, cfg.recordLength, m_opt.readTimeoutS, daqmx::Val_GroupByScanNumber, buf.data(),
                                   static_cast<daqmx::uInt32>(buf.size()), &got, nullptr);
     m_api->StopTask(m_task);
     if (rc < 0 || got < cfg.recordLength) {
@@ -297,8 +316,9 @@ std::vector<SelfTestItem> DaqmxDigitizer::selfTest(const AcqConfig &cfg)
 
     double mn = buf[0], mx = buf[0];
     for (int i = 0; i < cfg.recordLength; ++i) {
-        mn = std::min(mn, buf[static_cast<size_t>(i)]);
-        mx = std::max(mx, buf[static_cast<size_t>(i)]);
+        const double v = buf[static_cast<size_t>(i) * static_cast<size_t>(nch)];  // 交错存放，取信号通道
+        mn = std::min(mn, v);
+        mx = std::max(mx, v);
     }
     const double span = mx - mn;
     const double fullScale = 2.0 * m_opt.rangeV;
@@ -351,21 +371,52 @@ void DaqmxDigitizer::run()
 {
     const int n = m_cfg.recordLength;
     const int nch = m_opt.acquireTtl ? 2 : 1;
+    // 交错存放读取：超时也可能读走一部分样本（记录仍在采集中），必须累计，凑满一条记录再发出，
+    // 不能丢弃也不能跨触发拼接（每次只请求本条记录剩余的点数，读不到下一个触发的数据）
     std::vector<double> buf(static_cast<size_t>(nch) * static_cast<size_t>(n));
+    Record r;
+    int filled = 0;
     const double dt = 1.0 / m_actualRate;
-    int timeouts = 0;
+    int idleTimeouts = 0;
     bool triggerLostReported = false;
+    // 读超时取短一些，保证 stop() 能及时返回；“一条都没开始”的连续超时累计判触发丢失
+    const double timeout = std::min(m_opt.readTimeoutS, 0.2);
+    const int need = std::max(1, static_cast<int>(std::ceil(m_opt.readTimeoutS / timeout))) *
+                     std::max(1, m_opt.triggerLostAfterTimeouts);
 
     while (!m_stop.load()) {
+        if (filled == 0) {
+            r = Record();
+            r.signal.resize(static_cast<size_t>(n));
+            if (m_opt.acquireTtl)
+                r.ttl.resize(static_cast<size_t>(n));
+        }
+        const int want = n - filled;
         daqmx::int32 got = 0;
-        // 读超时取短一些，保证 stop() 能及时返回；连续超时累计判触发丢失
-        const double timeout = std::min(m_opt.readTimeoutS, 0.2);
-        const daqmx::int32 rc = m_api->ReadAnalogF64(m_task, n, timeout, daqmx::Val_GroupByChannel, buf.data(),
-                                                     static_cast<daqmx::uInt32>(buf.size()), &got, nullptr);
-        if (rc == daqmx::Err_SamplesNotYetAvailable) {
-            const int need = std::max(1, static_cast<int>(std::ceil(m_opt.readTimeoutS / timeout)) *
-                                             std::max(1, m_opt.triggerLostAfterTimeouts));
-            if (++timeouts >= need && !triggerLostReported) {
+        const daqmx::int32 rc = m_api->ReadAnalogF64(m_task, want, timeout, daqmx::Val_GroupByScanNumber, buf.data(),
+                                                     static_cast<daqmx::uInt32>(static_cast<size_t>(want) * nch),
+                                                     &got, nullptr);
+        const bool timedOut = rc == daqmx::Err_SamplesNotYetAvailable;
+        if (rc < 0 && !timedOut) {
+            const bool lost = daqmx::isDeviceLostError(rc);
+            if (m_onFault)
+                m_onFault(FaultCode::DeviceLost,
+                          (lost ? "采集卡掉线：" : "采集出错，已停止：") + daqmx::errorText(*m_api, rc));
+            break;  // 停在这里，由引擎走“暂停、排空、落盘”流程（规格书 3.10-4）
+        }
+        got = std::max(0, std::min(got, want));
+        if (filled == 0 && got > 0)
+            r.hostTimeMs = nowEpochMs();
+        for (int i = 0; i < got; ++i) {
+            const size_t k = static_cast<size_t>(i) * static_cast<size_t>(nch);
+            r.signal[static_cast<size_t>(filled + i)] = static_cast<float>(buf[k]);
+            if (m_opt.acquireTtl)
+                r.ttl[static_cast<size_t>(filled + i)] = static_cast<float>(buf[k + 1]);
+        }
+        filled += got;
+
+        if (timedOut && filled == 0) {
+            if (++idleTimeouts >= need && !triggerLostReported) {
                 triggerLostReported = true;
                 if (m_onFault)
                     m_onFault(FaultCode::TriggerLost, "连续 " +
@@ -375,31 +426,15 @@ void DaqmxDigitizer::run()
             }
             continue;
         }
-        if (rc < 0) {
-            const bool lost = daqmx::isDeviceLostError(rc);
-            if (m_onFault)
-                m_onFault(FaultCode::DeviceLost,
-                          (lost ? "采集卡掉线：" : "采集出错，已停止：") + daqmx::errorText(*m_api, rc));
-            break;  // 停在这里，由引擎走“暂停、排空、落盘”流程（规格书 3.10-4）
-        }
-        timeouts = 0;
+        idleTimeouts = 0;
         triggerLostReported = false;
-        if (got < n)
-            continue;
+        if (filled < n)
+            continue;  // 记录仍在采集，下一轮接着读剩余点数
 
-        Record r;
+        filled = 0;
         r.seq = m_seq++;
-        r.hostTimeMs = nowEpochMs();
         r.dt = dt;
         r.preTrigger = 0;  // 开始触发在 TTL 沿，无预触发
-        r.signal.resize(static_cast<size_t>(n));
-        for (int i = 0; i < n; ++i)
-            r.signal[static_cast<size_t>(i)] = static_cast<float>(buf[static_cast<size_t>(i)]);
-        if (m_opt.acquireTtl) {
-            r.ttl.resize(static_cast<size_t>(n));
-            for (int i = 0; i < n; ++i)
-                r.ttl[static_cast<size_t>(i)] = static_cast<float>(buf[static_cast<size_t>(n + i)]);
-        }
         if (m_onRecord)
             m_onRecord(std::move(r));
     }
