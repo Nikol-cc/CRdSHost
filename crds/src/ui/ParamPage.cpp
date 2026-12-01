@@ -125,15 +125,15 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     sciEdit(f, "phys.resp", u("探测器响应 (V/W)"), pp.phys.detectorResponse_V_per_W);
     sciEdit(f, "phys.frontT", u("前腔镜透射率"), pp.phys.frontMirrorT);
     m_tau0 = dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
-    m_tau0->setToolTip(u("空腔标定值只用于标定时的那张采集卡（按类型和序列号区分），换到其他采集卡时自动清零"));
-    // τ0 是在哪张采集卡上标定的（crds::calibrationKey）：不显示，随参数存进 QSettings 和模板
+    m_tau0->setToolTip(u("空腔标定值只用于标定时实际使用的那张采集卡（按类型和实际序列号区分），"
+                         "换到其他采集卡时自动清零"));
+    // τ0 是在哪张采集卡上标定的（crds::calibrationKeyOf）：不显示，随参数存进 QSettings 和模板
     m_tau0Key = new QLineEdit(this);
     m_tau0Key->hide();
     m_fields.insert(QStringLiteral("phys.tau0Key"), m_tau0Key);
     // 手动修改 τ0：视为参数页当前所选采集卡的标定值。程序回填和加载设置 / 模板时屏蔽信号，不走这里
-    connect(m_tau0, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        m_tau0Key->setText(v > 0.0 ? QString::fromStdString(crds::calibrationKey(digitizerChoice())) : QString());
-    });
+    connect(m_tau0, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this](double v) { m_tau0Key->setText(v > 0.0 ? manualTau0Key() : QString()); });
     sciEdit(f, "phys.kPeak", u("峰值吸收系数 (cm⁻¹/ppm)"), pp.phys.kPeak);
     integer(f, "phys.groups", u("重复测量组数"), 1, 100000, pp.phys.repeatGroups);
 
@@ -393,6 +393,22 @@ void ParamPage::setTau0us(double tau0_us, const QString &calibrationKey)
 QString ParamPage::tau0CalibrationKey() const
 {
     return m_tau0Key->text();
+}
+
+void ParamPage::setOpenedDigitizer(const crds::DigitizerChoice &choice, const QString &calibrationKey)
+{
+    m_openedChoice = choice;
+    m_openedKey = calibrationKey;
+}
+
+QString ParamPage::manualTau0Key() const
+{
+    const crds::DigitizerChoice c = digitizerChoice();
+    // 参数页所选就是当前打开的卡：记在实际卡名下（序列号留空时也能确定是哪张卡，PR #30 第 3 轮审查 P2）
+    if (!m_openedKey.isEmpty() && crds::sameDigitizerChoice(c, m_openedChoice))
+        return m_openedKey;
+    // 否则按所选算；序列号留空（第一张卡）时打开前不知道是哪张，标识为空（不会被恢复使用）
+    return QString::fromStdString(crds::calibrationKey(c));
 }
 
 QJsonObject ParamPage::toJson() const

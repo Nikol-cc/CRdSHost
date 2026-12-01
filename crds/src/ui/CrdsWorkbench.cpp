@@ -27,6 +27,13 @@ QString u(const char *s)
 
 const char *kLevelName[] = {"DEBUG", "INFO", "WARN", "ERROR"};
 
+// 当前实际打开的采集卡的标定标识：NI 卡按驱动读回的实际序列号，序列号留空（第一张卡）时也能区分
+// 换了设备的情况（PR #30 第 3 轮审查 P2）；读不到序列号时为空，τ0 不会被恢复使用
+std::string openedKey(CrdsEngineQt *engine)
+{
+    return crds::calibrationKeyOf(engine->engine().digitizer());
+}
+
 } // namespace
 
 CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
@@ -86,6 +93,7 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
             sim->setSimParams(currentSimParams());  // 标定期间保持空腔覆盖
     });
 
+    m_params->setOpenedDigitizer(m_engine->digitizerChoice(), QString::fromStdString(openedKey(m_engine)));
     applyParams();
     updateButtons();
     appendLog(1, u("CRDS 工作台已启动，当前采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
@@ -116,8 +124,8 @@ void CrdsWorkbench::applyParams()
                              .arg(p.phys.tau0_us, 0, 'f', 3));
         }
     } else if (!crds::tau0AppliesTo(p.phys.tau0_us, m_params->tau0CalibrationKey().toStdString(),
-                                    crds::calibrationKey(m_engine->digitizerChoice()))) {
-        // 真卡：参数页的 τ0 不是在当前采集卡上标定的（例如另一张 NI 卡的值），不下发（PR #30 审查 P2）
+                                    openedKey(m_engine))) {
+        // 真卡：参数页的 τ0 不是在当前实际打开的采集卡上标定的（例如另一张 NI 卡的值），不下发（PR #30 审查 P2）
         p.phys.tau0_us = 0.0;
     }
     m_engine->engine().setParams(p);
@@ -141,18 +149,23 @@ bool CrdsWorkbench::ensureDigitizer()
         return false;
     }
     appendLog(1, u("已切换采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
+    const std::string curKey = openedKey(m_engine);
+    m_params->setOpenedDigitizer(m_engine->digitizerChoice(), QString::fromStdString(curKey));
     // 引擎换卡时已清除 τ0；上一张卡（含仿真卡）的标定值不能用于新卡
     m_simTau0us = 0.0;
     m_loggedSimTau0us = 0.0;
     if (!m_engine->simDigitizer()) {
-        // 参数页的 τ0 只用于标定它的那张采集卡：另一张 NI 卡的标定值、仿真卡上的值、
-        // 旧版本保存的来源不明的值（可能是仿真理论值）都清零（PR #30 审查 P1 / P2）
+        // 参数页的 τ0 只用于标定它的那张实际采集卡：另一张 NI 卡的标定值（包括序列号留空、
+        // 但实际接的卡已经换了）、仿真卡上的值、旧版本保存的来源不明的值（可能是仿真理论值）都清零
+        // （PR #30 审查 P1 / 第 2、3 轮 P2）
         const double tau0 = m_params->procParams().phys.tau0_us;
         const QString savedKey = m_params->tau0CalibrationKey();
-        const std::string curKey = crds::calibrationKey(m_engine->digitizerChoice());
         if (tau0 > 0.0 && !crds::tau0AppliesTo(tau0, savedKey.toStdString(), curKey)) {
             m_params->setTau0us(0.0, QString());
-            if (savedKey.isEmpty())
+            if (curKey.empty())
+                appendLog(2, u("读不到当前采集卡的序列号，无法确认参数页 τ0 = %1 µs 是否在这张卡上标定，已清零")
+                                 .arg(tau0, 0, 'f', 3));
+            else if (savedKey.isEmpty())
                 appendLog(2, u("参数页 τ0 = %1 µs 没有记录是在哪张采集卡上标定的（旧版本保存，可能是仿真理论值），"
                                "不能用于当前采集卡，已清零")
                                  .arg(tau0, 0, 'f', 3));
@@ -331,11 +344,15 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
             QMessageBox::information(this, u("空腔标定完成"),
                                      u("τ0 = %1 µs（仿真卡，仅本次运行使用，不写入参数页）").arg(tau0, 0, 'f', 4));
         } else {
-            // 记下标定所用的采集卡，换到别的卡时不会沿用（PR #30 审查 P2）
-            const QString key = QString::fromStdString(crds::calibrationKey(m_engine->digitizerChoice()));
+            // 记下标定所用的实际采集卡（按驱动读回的序列号），换到别的卡时不会沿用（PR #30 审查 P2）
+            const QString key = QString::fromStdString(openedKey(m_engine));
             m_params->setTau0us(tau0, key);
+            if (key.isEmpty())
+                appendLog(2, u("读不到当前采集卡的序列号：本次标定值只在本次运行使用，下次“应用参数”或换卡后不会沿用"));
             QMessageBox::information(this, u("空腔标定完成"),
-                                     u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）").arg(tau0, 0, 'f', 4).arg(key));
+                                     u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）")
+                                         .arg(tau0, 0, 'f', 4)
+                                         .arg(key.isEmpty() ? u("（序列号未知）") : key));
         }
         updateButtons();
     }

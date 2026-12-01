@@ -29,10 +29,13 @@ public:
     QString dataRoot() const;
     QString sampleId() const;
 
-    // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKey）；τ0 = 0 时标识清空
+    // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKeyOf）；τ0 = 0 时标识清空
     void setTau0us(double tau0_us, const QString &calibrationKey);
-    // 参数页 τ0 是在哪张采集卡上标定的；空 = 来源不明（旧版本保存）
+    // 参数页 τ0 是在哪张采集卡上标定的；空 = 来源不明（旧版本保存、序列号留空且未打开过）
     QString tau0CalibrationKey() const;
+    // 工作台告知当前实际打开的采集卡（选择 + 按实际卡算的标识）。手动修改 τ0 时，
+    // 若参数页所选就是这张卡，τ0 记在实际卡名下（序列号留空时也能确定是哪张卡）
+    void setOpenedDigitizer(const crds::DigitizerChoice &choice, const QString &calibrationKey);
 
     QJsonObject toJson() const;
     void fromJson(const QJsonObject &o);
@@ -59,6 +62,7 @@ private:
     void saveTemplate();
     void loadTemplate();
     void updateDeviceWidgets();  // 仿真卡时禁用序列号等 NI 专用控件
+    QString manualTau0Key() const;  // 手动输入的 τ0 归属哪张采集卡
 
     QMap<QString, QWidget *> m_fields;
     QComboBox *m_devKind = nullptr;
@@ -69,4 +73,6 @@ private:
     QLineEdit *m_tau0Key = nullptr;  // 隐藏：τ0 所属采集卡的标识，随参数保存
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;
+    crds::DigitizerChoice m_openedChoice;  // 当前实际打开的采集卡（工作台告知）
+    QString m_openedKey;                   // 它的实际标识；空 = 未知
 };
