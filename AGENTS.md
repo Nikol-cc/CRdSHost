@@ -1,25 +1,26 @@
 # AGENTS.md — CRdS 上位机协作规则
 
-本仓库由两个 AI 代理和一位人类负责人共同开发，采用**自动模式**：Claude 主导，Codex 实现，负责人只处理关键问题。所有代理开始工作前必须读完本文件。
+本仓库由两个 AI 代理和一位人类负责人共同开发。**2026-12-01 起采用方案 A**：Claude 写代码，Codex 自动审查，负责人只处理关键问题。所有代理开始工作前必须读完本文件。
 
 ## 1. 角色
 
 | 角色 | 负责 | 不做 |
 |---|---|---|
-| **负责人（人类）** | 定需求和优先级；处理升级上来的问题；里程碑验收；需要真机、本机或外部资料的事 | 日常不需要介入 |
-| **Claude（主导）** | 写方案（`docs/design/`）、维护路线图（`docs/ROADMAP.md`）、拆任务建 Issue、派活、审查、**合并**、定时巡检、向负责人升级 | 默认不写功能代码（例外见第 6 节）；不改 `.github/workflows/` |
-| **Codex（实现）** | 按 Issue 写代码和测试、开 PR、按审查意见修改；**负责 CI 配置**；**每次请审时汇报 CI 结果** | 不改需求和验收标准，不扩大范围，不合并 PR |
+| **负责人（人类）** | 定需求和优先级；处理升级上来的问题；里程碑验收；需要真机、本机或外部资料的事；需要时手动开 Codex 会话处理 CI 配置 | 日常不需要介入 |
+| **Claude（主导 + 实现）** | 写方案（`docs/design/`）、维护路线图（`docs/ROADMAP.md`）、建 Issue、**写代码和测试**、开 PR、请 Codex 审查、按审查意见修改、**合并**、定时巡检、向负责人升级 | 不改 `.github/workflows/`（没有权限）；不在 Codex 审查通过前合并自己的代码 |
+| **Codex（审查）** | 被 `@codex review` 唤起，自动审查 PR，给出带优先级（P0–P3）的意见；负责人手动开会话时，处理 CI 配置等 Claude 做不了的改动 | 不合并 PR |
 
-一句话：**Claude 定方案、派活、审代码、合并；Codex 写代码、管 CI；负责人只处理关键问题。**
+一句话：**Claude 写、Codex 审、CI 把关、负责人拍板。**
 
-## 2. 先知道的三件事（决定了下面的很多规则）
+> 背景：Codex 的“任务执行”（在 Issue 里 `@codex` 让它写代码）需要云端环境，目前配置不成功；“代码审查”可以自动运行。因此由 Claude 承担实现，Codex 专做审查。云端环境将来配好后，可以改回原分工（修改本节需负责人同意）。
 
-1. **两个代理在 GitHub 上都显示为负责人的账号 `Nikol-cc`。** 所以：
+## 2. 先知道的三件事
+
+1. **两个代理在 GitHub 上都显示为负责人的账号 `Nikol-cc`**（Codex 的自动审查显示为 `chatgpt-codex-connector`）。所以：
    - 分辨谁说的话**只能靠每条评论的第一行前缀**（第 4 节），不写前缀的评论视为负责人本人发言
-   - GitHub 不允许批准自己的 PR，Claude 的审查结论写在 Review 正文里，不用 Approve 按钮
-   - @Nikol-cc 不会给负责人发邮件。升级靠 Claude 巡检任务的推送/邮件通知（第 7 节）
-2. **Claude 的 GitHub 连接读不到 CI 结果，也改不了工作流文件。** 所以 CI 结果由 Codex 汇报，CI 配置由 Codex 负责。
-3. **两个代理都不实时在线。** Claude 定时巡检，Codex 被 `@codex` 评论唤起。每条评论都要**自包含**：背景、结论、要对方做什么。
+   - @Nikol-cc 不会给负责人发邮件。升级靠 Claude 巡检任务的推送通知（第 7 节）
+2. **Claude 的 GitHub 连接读不到 CI 结果，也改不了工作流文件。** CI 结果靠 CI 自己在 PR 里发的汇报评论（第 5 节第 3 步）；在这个评论上线之前，由负责人在 PR 页面确认 CI 为绿色后合并。
+3. **两个代理都不实时在线。** Claude 定时巡检；Codex 审查由 `@codex review` 唤起。每条评论都要**自包含**：背景、结论、要对方做什么。
 
 ## 3. 沟通落点
 
@@ -27,58 +28,43 @@
 |---|---|
 | 技术方案、接口定义 | `docs/design/NNN-主题.md`（Claude 写，负责人确认） |
 | 路线图 | `docs/ROADMAP.md`（Claude 维护） |
-| 任务：做什么、验收标准 | GitHub Issue（Claude 建，打 `status:ready`） |
-| 任务内的疑问 | 对应 Issue 下评论 |
-| 审查意见 | PR 的 Review |
-| 跨任务的事 | **沟通频道 Issue #2**（置顶，永不关闭） |
+| 任务：做什么、验收标准 | GitHub Issue（Claude 建） |
+| 审查意见 | PR 的 Review（Codex 自动发） |
+| 跨任务的事 | **沟通频道 Issue #2**（永不关闭） |
 
 保密：需方原始资料（规格书等）只放在负责人的 claude.ai 项目里，**不进仓库**；仓库里不写需方名称、不贴规格书原文。
 
 ## 4. 评论格式
 
-第一行：`[发言方 → 接收方][类型] #关联编号`
-
-```
-[Codex → Claude][问题] #12
-CrdsProtocol 的心跳超时是 3 秒还是 5 秒？方案没写。我先按 5 秒实现，PR 里标出这一处。
-```
-
-类型只用：`问题` `汇报` `通知` `决定` `阻塞` `审查`。收到`问题`的一方用`决定`回复并写清结论。
+第一行：`[发言方 → 接收方][类型] #关联编号`，类型只用：`问题` `汇报` `通知` `决定` `阻塞` `审查`。
 
 ## 5. 一个任务的完整流程
 
-1. **建任务**（Claude）：Issue 写背景、范围、接口、验收标准，打 `status:ready`，然后评论派活：
-   `[Claude → Codex][通知] #N` + 换行 + `@codex 按 AGENTS.md 实现本 Issue。`
-2. **实现**（Codex）：从 `main` 拉分支 `codex/<issue号>-<英文短名>`，改标签 `status:in-progress`。有疑问在 Issue 里提，**先按最合理的理解继续做**，在 PR 里标出假设，不要停下来等。
-3. **请审**（Codex）：开 PR，正文写 `Closes #N` 和验证方法，标签 `status:review`。**等 CI 跑完后**在 PR 评论：
-   ```
-   [Codex → Claude][汇报] #N
-   CI：windows ✅ linux ✅  head 7f3a2c1  <运行链接>
-   ```
-   CI 失败时先自己修，修好再汇报；同一失败修 3 次仍不过，打 `needs:human`。
-4. **审查**（Claude）：提交 Review，正文第一行 `[Claude → Codex][审查] #N 结论：通过 / 需修改 / 有疑问`，逐条列意见，每条标 `[必须]` 或 `[建议]`。需修改时同时评论 `@codex 按审查意见修改`。
-5. **修改**（Codex）：同一分支追加提交（不要 force-push），逐条回复，改完重新汇报 CI。
-6. **合并**（Claude）：同时满足以下条件才 Squash 合并，然后关闭 Issue、在频道发`汇报`、派下一个任务：
-   - Claude 审查结论为"通过"
-   - Codex 汇报的 CI 两个平台都 ✅，**且汇报里的 head 与 PR 当前 head 一致**（之后又有新提交就要重新汇报）
+1. **建任务**（Claude）：Issue 写背景、范围、验收标准，打 `status:in-progress`。
+2. **实现**（Claude）：从 `main` 拉分支 `claude/<issue号>-<英文短名>`，写代码和测试，本地能跑的测试先跑通。
+3. **请审**（Claude）：开 PR，正文写 `Closes #N`、改动说明、验证方法，标签 `status:review`，评论：
+   `[Claude → Codex][通知] #N` + 换行 + `@codex review`
+   CI 汇报：工作流在 PR 上运行后自动评论 `[CI → Claude][汇报] CI：windows ✅ linux ✅ head <短SHA>`（待接入，见 #4 / PR #5）。
+4. **修改**（Claude）：Codex 每条 P0/P1/P2 意见都要处理：改代码并补回归测试，或在 PR 里说明不改的理由。同一分支追加提交（不要 force-push），在 PR 里逐条汇报，再评论 `@codex review`。P3 可酌情处理。
+5. **合并**：同时满足以下条件才 Squash 合并，然后关闭 Issue、在频道发 `汇报`：
+   - Codex 对**当前 head** 的审查没有未解决的 P0/P1/P2 意见（审查摘要里 `has_unresolved_findings` 为 false，或剩余意见都已在 PR 里说明不改的理由）
+   - CI 两个平台都通过，且对应的 head 与 PR 当前 head 一致
    - 第 9 节的硬性条件都满足
+   - 涉及界面或对外行为的里程碑 PR，另需负责人验收
+   合并由 Claude 执行；如果合并被权限或安全机制拒绝，不绕过，转负责人手动合并。
 
-**同一时间最多 2 个 Issue 处于 `status:in-progress`**，避免互相冲突。
+**同一时间最多 2 个 Issue 处于 `status:in-progress`**。
 
-## 6. Claude 写代码的例外
+## 6. 需要 Codex 手动会话的改动
 
-默认 Claude 不写功能代码。以下情况可以写，走 `claude/<主题>` 分支 + PR：
+以下改动 Claude 做不了，Claude 在 #2 写 `[Claude → 负责人][通知]` 说明要改什么，由负责人开 ChatGPT / Codex 会话完成：
 
-- 负责人明确要求（例如 S1 仿真闭环）
-- 方案和文档（`docs/`、`README.md`）
-- 不超过约 30 行的紧急修复（例如 main 编译坏了）
-
-**Claude 写的代码 PR 由 Codex 审查**（评论 `@codex review`），审查标准同第 12 节，不能自己审自己。纯文档 PR 可以由 Claude 直接合并。
+- `.github/workflows/` 下的任何文件
+- 需要在 Windows + MinGW 本机才能验证的问题
 
 ## 7. 节奏与升级
 
-- **Claude 巡检**：定时任务，每 2 小时一次。每次：读频道 #2 和所有打开的 Issue/PR 的新评论 → 回复问题 → 审查待审 PR → 合并满足条件的 PR → 派下一个任务 → 更新 `docs/ROADMAP.md` 的状态。没有新动静就什么都不做。
-- **Codex**：被 `@codex` 唤起后完成一件事并留言。
+- **Claude 巡检**：定时任务，每 2 小时一次。每次：读频道 #2 和所有打开的 Issue/PR 的新评论 → 处理 Codex 审查意见 → 合并满足条件的 PR → 推进路线图上的下一个任务 → 更新 `docs/ROADMAP.md`。没有新动静、也没有可推进的任务就什么都不做。
 - **升级给负责人**：只有下列情况，Claude 打 `needs:human` 标签，在频道写 `[Claude → 负责人][类型]`，并让巡检任务给负责人发通知：
   1. 需求不明确或优先级冲突，需要拍板
   2. 需要外部资料（例如采集卡型号、正式协议）
@@ -86,24 +72,26 @@ CrdsProtocol 的心跳超时是 3 秒还是 5 秒？方案没写。我先按 5 �
   4. 同一问题 3 轮修改仍未解决；CI 持续失败且原因在仓库之外
   5. 删除分支以外的不可撤销操作：改仓库设置、改写历史、删除数据
   6. 修改本文件的角色或升级规则
+  7. 需要改 `.github/workflows/`（第 6 节）
 
-  升级评论写清：发生了什么、有哪些选项、Claude 的建议、要负责人做什么。负责人回复后 Claude 去掉 `needs:human` 继续。
+  升级评论写清：发生了什么、有哪些选项、Claude 的建议、要负责人做什么。
 
 ## 8. 状态标签
 
-`status:ready` → `status:in-progress` → `status:review` → `status:changes-requested` → 合并后关闭。
+`status:in-progress` → `status:review` → `status:changes-requested` → 合并后关闭。
 另有 `status:blocked`（被外部条件卡住，写明原因）、`needs:human`（需要负责人）、`channel`（频道）。
 
 ## 9. 合并的硬性条件
 
 - CI（`.github/workflows/build.yml`）Windows 和 Linux 都编译通过，`ctest` 全部通过
 - 没有新增编译警告
-- 审查结论为"通过"（Codex 的 PR 由 Claude 审，Claude 的代码 PR 由 Codex 审）
+- Codex 审查无未解决的 P0/P1/P2 意见
 - 改了协议、文件格式或对外行为的，`README.md` 和相关 `docs/` 已同步更新
+- 纯文档 PR（只改 `docs/`、`README.md`、本文件以外的 `*.md`）不需要 Codex 审查，Claude 可直接合并；修改本文件第 1、5、7 节需负责人同意
 
 ## 10. 代码规范
 
-- C++17，Qt 5.15 / Qt 6 都要能编译（负责人本机：Qt 6.12.1 + MinGW 64-bit；CI：Qt 6.5.3 + MSVC / GCC）；不引入第三方库，确需引入先在 Issue 里提
+- C++17，Qt 5.15 / Qt 6 都要能编译（负责人本机：Qt 6.12.1 + MinGW 64-bit；CI：Qt 6.5.3 + MSVC / GCC）；不引入第三方库，确需引入先问负责人
 - 分层不能打破：`protocol/` 不依赖 `ui/`；`link/` 只认 `IProtocol`；界面只通过信号拿数据；`crds/src/{acq,dsp,algo,engine}` 不依赖 Qt
 - 跨线程只用信号槽、`QMetaObject::invokeMethod` 或加锁的缓冲，不直接调用工作线程对象的方法（atomic 开关除外）
 - 命名：类 `PascalCase`，成员 `m_camelCase`，常量 `kCamelCase`
@@ -116,12 +104,7 @@ CrdsProtocol 的心跳超时是 3 秒还是 5 秒？方案没写。我先按 5 �
 
 `类型(范围): 说明`，说明用中文，正文写原因。类型：`feat` `fix` `refactor` `test` `docs` `ci` `chore`。
 
-```
-feat(protocol): 增加 CRdS v1 数据帧解析
-fix(link): UDP 绑定失败后连接按钮状态未恢复
-```
-
-## 12. 审查清单（审查方逐项检查，作者提交前自查）
+## 12. 审查清单（Codex 审查时参考，Claude 提交前自查）
 
 - [ ] 只做了 Issue 要求的范围，没有夹带无关改动
 - [ ] 验收标准逐条满足，PR 里写了怎么验证
