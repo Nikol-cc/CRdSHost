@@ -577,6 +577,61 @@ void testPropertyOrderVsChannelOrder()
     std::filesystem::remove(path, ec);
 }
 
+void testManySegmentsGrowth()
+{
+    std::printf("[逐段读入时几何扩容]\n");
+    // 直接检查预留策略：模拟 2000 段、每段 1000 点，重新分配次数应为 O(log N)
+    // （修复前每段精确 reserve，每段都重新分配一次，共 2000 次）
+    std::vector<double> v;
+    int reallocs = 0;
+    const double *prev = v.data();
+    size_t prevCap = v.capacity();
+    for (int seg = 0; seg < 2000; ++seg) {
+        reserveForAppend(v, 1000);
+        if (v.capacity() != prevCap || v.data() != prev)
+            ++reallocs;
+        for (int i = 0; i < 1000; ++i)
+            v.push_back(static_cast<double>(i));
+        prev = v.data();
+        prevCap = v.capacity();
+    }
+    std::printf("    2000 段共重新分配 %d 次\n", reallocs);
+    check(v.size() == 2000000, "共 2000000 点");
+    check(reallocs <= 32, "重新分配次数为对数级（不超过 32 次）");
+    std::vector<double> w;
+    reserveForAppend(w, 0);
+    check(w.capacity() == 0, "追加 0 个点不分配");
+    reserveForAppend(w, 5);
+    check(w.capacity() >= 5, "首次按需预留");
+
+    // 端到端：写 2000 段（每段 1000 个 double，省略元数据），读回点数和首尾数值正确
+    const std::string path = tmpPath("crds_tdms_many.tdms");
+    {
+        Writer wr;
+        std::string err;
+        wr.open(path, &err);
+        std::vector<double> seg(1000);
+        bool ok = true;
+        for (int k = 0; k < 2000; ++k) {
+            for (int i = 0; i < 1000; ++i)
+                seg[static_cast<size_t>(i)] = k * 1000.0 + i;
+            ok = ok && wr.write("g", "c", seg, &err);
+        }
+        check(ok, "写 2000 段");
+    }
+    File f;
+    std::string err;
+    check(readFile(path, &f, &err), "读回");
+    const Channel *c = f.channel("g", "c");
+    check(c && c->data.size() == 2000000, "读回 2000000 点");
+    check(c && c->data.size() == 2000000 && c->data.front() == 0.0 && c->data[1234567] == 1234567.0 &&
+              c->data.back() == 1999999.0,
+          "数值与顺序正确");
+    check(f.segments == 2000, "2000 段");
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 void testWriterErrors()
 {
     std::printf("[写入器参数检查]\n");
@@ -615,6 +670,7 @@ int main()
     testReaderIncremental();
     testTruncated();
     testCorrupt();
+    testManySegmentsGrowth();
     testWriterErrors();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

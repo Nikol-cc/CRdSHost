@@ -741,6 +741,15 @@ const Channel *File::channel(const std::string &group, const std::string &name) 
     return nullptr;
 }
 
+void reserveForAppend(std::vector<double> &v, size_t add)
+{
+    const size_t need = v.size() + add;
+    if (need <= v.capacity())
+        return;
+    // 至少翻倍：逐段读入 N 段时重新分配次数为 O(log N)，总拷贝量与最终点数同阶
+    v.reserve(std::max(need, v.capacity() * 2));
+}
+
 namespace {
 
 constexpr size_t kNoChannel = static_cast<size_t>(-1);
@@ -924,8 +933,7 @@ public:
             }
         }
         for (const ActiveObject *a : chs) {
-            std::vector<double> &d = m_f->channels[a->channel].data;
-            d.reserve(d.size() + static_cast<size_t>(a->count * nChunks));
+            reserveForAppend(m_f->channels[a->channel].data, static_cast<size_t>(a->count * nChunks));
         }
         const unsigned char *q = p;
         for (uint64_t k = 0; k < nChunks; ++k) {

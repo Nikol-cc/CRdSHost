@@ -157,6 +157,10 @@ struct File {
     const Channel *channel(const std::string &group, const std::string &name) const;
 };
 
+// 读取器内部使用：向 v 追加 add 个点之前预留容量。容量不够时至少翻倍（几何扩容），
+// 避免每段都精确 reserve 导致反复重新分配、读取开销随段数二次增长
+void reserveForAppend(std::vector<double> &v, size_t add);
+
 // 读整个文件。失败返回 false 并写 err（out 内容不可用）
 bool readFile(const std::string &path, File *out, std::string *err);
 
