@@ -3,6 +3,7 @@
 #include "SimDigitizer.h"
 
 #include <cctype>
+#include <cstdio>
 #include <utility>
 
 namespace crds {
@@ -80,7 +81,26 @@ std::string calibrationKey(const DigitizerChoice &choice)
     if (choice.kind == DigitizerKind::Sim)
         return "sim";
     const std::string sn = normalizedSerial(choice.serial);
-    return std::string(digitizerKindKey(choice.kind)) + ":" + (sn.empty() ? std::string("first") : sn);
+    if (sn.empty())
+        return std::string();  // 第一张卡：打开前不知道是哪张，身份不明（PR #30 第 3 轮审查 P2）
+    return std::string(digitizerKindKey(choice.kind)) + ":" + sn;
+}
+
+std::string calibrationKeyOf(const IDigitizer *digitizer)
+{
+    if (!digitizer)
+        return std::string();
+    if (dynamic_cast<const SimDigitizer *>(digitizer))
+        return "sim";
+    if (const auto *ni = dynamic_cast<const DaqmxDigitizer *>(digitizer)) {
+        const uint32_t sn = ni->serialNumber();
+        if (sn == 0)
+            return std::string();  // 读不到序列号：身份不明
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "%X", static_cast<unsigned>(sn));
+        return std::string(digitizerKindKey(DigitizerKind::Daqmx)) + ":" + buf;
+    }
+    return std::string();
 }
 
 bool tau0AppliesTo(double tau0_us, const std::string &calibratedKey, const std::string &currentKey)

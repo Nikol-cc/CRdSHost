@@ -30,11 +30,16 @@ struct DigitizerChoice {
 bool sameDigitizerChoice(const DigitizerChoice &a, const DigitizerChoice &b);
 
 // 空腔 τ0 所属采集卡的标识，随 τ0 一起保存：仿真卡为 "sim"；NI 卡为 "daqmx:<序列号>"，
-// 序列号去掉 0x 前缀、前导零和首尾空格并转大写（"0x1a2b" 与 "1A2B" 是同一张卡），
-// 序列号为空（第一张卡）记为 "daqmx:first"。通道、TTL 开关等配置不影响标识
+// 序列号去掉 0x 前缀、前导零和首尾空格并转大写（"0x1a2b" 与 "1A2B" 是同一张卡）。
+// 通道、TTL 开关等配置不影响标识。
+// 按“选择”算：NI 卡序列号为空（第一张卡）时，打开前不知道会是哪张卡，返回空字符串（身份不明）
 std::string calibrationKey(const DigitizerChoice &choice);
+// 按已打开的采集卡算标识（推荐）：仿真卡 "sim"；NI 卡用打开后驱动读回的实际序列号，
+// 与 calibrationKey(显式序列号的选择) 格式一致。空指针、未知类型、读不到序列号（为 0）时返回空字符串。
+// 序列号留空时实际打开的是“当前枚举到的第一张卡”，换了设备后实际卡会变，所以标定值必须按实际卡绑定
+std::string calibrationKeyOf(const IDigitizer *digitizer);
 // 参数页保存的 τ0 能否用于当前采集卡：τ0 > 0，且标定时的采集卡标识非空并与当前一致。
-// 标识为空（旧版本保存、来源不明）一律视为不可用
+// 标识为空（旧版本保存、来源不明、当前卡身份不明）一律视为不可用
 bool tau0AppliesTo(double tau0_us, const std::string &calibratedKey, const std::string &currentKey);
 
 class DigitizerFactory {

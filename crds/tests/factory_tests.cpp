@@ -87,9 +87,10 @@ daqmx::int32 fErrInfo(char *buf, daqmx::uInt32 n)
     return 0;
 }
 bool g_noDevices = false;
+const char *g_devList = "Dev1, Dev2";  // 枚举到的设备，测试里可改成只有一张卡
 daqmx::int32 fDevNames(char *buf, daqmx::uInt32 n)
 {
-    std::snprintf(buf, n, "%s", g_noDevices ? "" : "Dev1, Dev2");
+    std::snprintf(buf, n, "%s", g_noDevices ? "" : g_devList);
     return 0;
 }
 daqmx::int32 fProduct(const char *, char *buf, daqmx::uInt32 n)
@@ -400,8 +401,8 @@ void testCalibrationKey()
     check(calibrationKey(a2) == calibrationKey(a) && calibrationKey(a3) == calibrationKey(a),
           "序列号写法（0x、大小写、前导零、空格）和 TTL 开关不影响标识");
     check(calibrationKey(b) != calibrationKey(a), "不同序列号标识不同");
-    check(calibrationKey(first) == "daqmx:first", "序列号为空（第一张卡）单独标识");
-    check(calibrationKey(sim) != calibrationKey(first), "仿真卡与 NI 卡标识不同");
+    check(calibrationKey(first).empty(), "序列号为空（第一张卡）：按选择无法确定身份，标识为空");
+    check(calibrationKey(sim) != calibrationKey(a), "仿真卡与 NI 卡标识不同");
 
     const std::string ka = calibrationKey(a);
     const std::string kb = calibrationKey(b);
@@ -432,6 +433,63 @@ void testCalibrationKey()
     check(std::fabs(eng.stats().tau0_us - 40.0) < 1e-9, "换回 A 卡后 A 卡的标定值可用");
 }
 
+// 回归（PR #30 第 3 轮审查 P2）：序列号留空时打开的是“当前枚举到的第一张卡”，
+// 标定值必须按打开后的实际序列号绑定。A 卡（Dev1）上留空序列号标定后，设备换成 B 卡（Dev2）再启动，
+// 选择相同但实际卡不同，τ0 不能沿用
+void testCalibrationKeyOfOpenedDevice()
+{
+    std::printf("[τ0 按实际打开的采集卡绑定]\n");
+    check(calibrationKeyOf(nullptr).empty(), "空指针：标识为空");
+    SimDigitizer simDev;
+    check(calibrationKeyOf(&simDev) == "sim", "仿真卡：sim");
+
+    DigitizerFactory f;
+    f.setDaqmxApiForTest(makeFakeApi());
+    DigitizerChoice first;
+    first.kind = DigitizerKind::Daqmx;  // 序列号留空 = 第一张卡
+    DigitizerChoice a = first;
+    a.serial = "0x1a2b";
+    std::string err;
+
+    // 显式序列号：按选择算的标识与打开后按实际卡算的一致
+    std::unique_ptr<IDigitizer> da = f.create(a, &err);
+    check(da && calibrationKeyOf(da.get()) == calibrationKey(a), "显式序列号：选择标识与实际卡标识一致");
+    check(da && calibrationKeyOf(da.get()) == "daqmx:1A2B", "实际卡标识为 daqmx:1A2B");
+
+    // 第一次运行：只接了 A 卡（Dev1）
+    g_devList = "Dev1";
+    std::unique_ptr<IDigitizer> d1 = f.create(first, &err);
+    const std::string k1 = calibrationKeyOf(d1.get());
+    check(d1 && k1 == "daqmx:1A2B", "留空序列号、只有 Dev1：实际卡为 A（daqmx:1A2B）");
+
+    // 第二次运行：设备换成 B 卡（Dev2），参数页的选择不变
+    g_devList = "Dev2";
+    std::unique_ptr<IDigitizer> d2 = f.create(first, &err);
+    const std::string k2 = calibrationKeyOf(d2.get());
+    check(d2 && k2 == "daqmx:3C4D", "留空序列号、只有 Dev2：实际卡为 B（daqmx:3C4D）");
+    check(k1 != k2, "选择相同、实际卡不同：标识不同");
+    check(!tau0AppliesTo(40.0, k1, k2), "A 卡上标定的 τ0 不能用于 B 卡（审查场景）");
+    check(tau0AppliesTo(40.0, k1, calibrationKeyOf(d1.get())), "同一张实际卡上可用");
+    // 旧的按选择计算的标识（无序列号）不会匹配任何实际卡
+    check(!tau0AppliesTo(40.0, calibrationKey(first), k1), "按选择算的空标识不能恢复 τ0");
+
+    // 引擎端到端：A 卡上下发 τ0，换到 B 卡后工作台按实际卡标识决定下发值
+    CrdsEngine eng;
+    g_devList = "Dev1";
+    check(eng.setDigitizer(f.create(first, &err), &err), "打开第一张卡（A）");
+    const std::string calibrated = calibrationKeyOf(eng.digitizer());
+    ProcParams pp;
+    pp.phys.tau0_us = 40.0;
+    eng.setParams(pp);
+    check(std::fabs(eng.stats().tau0_us - 40.0) < 1e-9, "A 卡上 τ0 生效");
+    g_devList = "Dev2";
+    check(eng.setDigitizer(f.create(first, &err), &err), "设备换成 B 后再打开第一张卡");
+    pp.phys.tau0_us = tau0AppliesTo(40.0, calibrated, calibrationKeyOf(eng.digitizer())) ? 40.0 : 0.0;
+    eng.setParams(pp);
+    check(eng.stats().tau0_us == 0.0, "实际换成 B 卡后不沿用 A 卡的 τ0");
+    g_devList = "Dev1, Dev2";
+}
+
 } // namespace
 
 int main()
@@ -445,6 +503,7 @@ int main()
     testSwitchClearsTau0();
     testSwitchRefusedWhileRecording();
     testCalibrationKey();
+    testCalibrationKeyOfOpenedDevice();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
