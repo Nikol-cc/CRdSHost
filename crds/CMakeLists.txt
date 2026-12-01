@@ -13,12 +13,14 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# ---- 纯 C++ 核心：采集抽象 / 仿真 / 预处理 / 算法 / 引擎 / TXT 存储 ----
+# ---- 纯 C++ 核心：采集抽象 / 仿真 / NI-DAQmx / 预处理 / 算法 / 引擎 / TXT 存储 ----
 add_library(crds_core STATIC
     src/acq/AcqTypes.cpp      src/acq/AcqTypes.h
     src/acq/IDigitizer.h
     src/acq/SimModel.cpp      src/acq/SimModel.h
     src/acq/SimDigitizer.cpp  src/acq/SimDigitizer.h
+    src/acq/DaqmxApi.cpp      src/acq/DaqmxApi.h
+    src/acq/DaqmxDigitizer.cpp src/acq/DaqmxDigitizer.h
     src/dsp/Dsp.cpp           src/dsp/Dsp.h
     src/algo/ExpFit.cpp       src/algo/ExpFit.h
     src/algo/Analysis.h
@@ -26,7 +28,8 @@ add_library(crds_core STATIC
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(crds_core PUBLIC Threads::Threads)
+# CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
+target_link_libraries(crds_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 if(MSVC)
     target_compile_options(crds_core PRIVATE /W4 /utf-8)
 else()
@@ -41,6 +44,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_core_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_core_tests COMMAND crds_core_tests)
+
+    # NI-DAQmx 采集卡（样机 PCIe-6363）：假驱动函数表，无需真卡
+    add_executable(crds_daqmx_tests tests/daqmx_tests.cpp)
+    target_link_libraries(crds_daqmx_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_daqmx_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_daqmx_tests COMMAND crds_daqmx_tests)
 
     # 与 FPGA 前期仿真参考向量交叉验证拟合与反演（参考向量存在时才加入）
     get_filename_component(CRDS_FPGA_VECTORS "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/reference/vectors" ABSOLUTE)
