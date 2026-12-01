@@ -1,0 +1,431 @@
+#include "ParamPage.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDir>
+#include <QDoubleSpinBox>
+#include <QDoubleValidator>
+#include <QFile>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QSpinBox>
+#include <QStandardPaths>
+#include <QVBoxLayout>
+
+namespace {
+
+QString u(const char *s)
+{
+    return QString::fromUtf8(s);
+}
+
+QFormLayout *group(QBoxLayout *parent, const QString &title)
+{
+    auto *g = new QGroupBox(title);
+    auto *f = new QFormLayout(g);
+    f->setLabelAlignment(Qt::AlignRight);
+    parent->addWidget(g);
+    return f;
+}
+
+} // namespace
+
+ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
+{
+    auto *outer = new QVBoxLayout(this);
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    auto *content = new QWidget;
+    auto *cols = new QHBoxLayout(content);
+    auto *left = new QVBoxLayout;
+    auto *mid = new QVBoxLayout;
+    auto *right = new QVBoxLayout;
+    cols->addLayout(left, 1);
+    cols->addLayout(mid, 1);
+    cols->addLayout(right, 1);
+    scroll->setWidget(content);
+    outer->addWidget(scroll, 1);
+
+    const crds::AcqConfig ac;
+    const crds::ProcParams pp;
+    const crds::SimParams sp;
+
+    // ---- 采集 ----
+    QFormLayout *f = group(left, u("采集参数"));
+    dbl(f, "acq.sampleRate", u("采样速率"), 0.001, 80.0, ac.sampleRate / 1e6, 3, u(" MSa/s"));
+    integer(f, "acq.recordLength", u("单次采集点数"), 16, crds::kMaxRecordLength, ac.recordLength);
+    integer(f, "acq.preTrigger", u("触发前点数"), 0, crds::kMaxRecordLength, ac.preTrigger);
+    integer(f, "acq.averages", u("叠加平均次数"), 1, crds::kMaxAverages, ac.averages);
+    m_edge = new QComboBox;
+    m_edge->addItem(u("上升沿"));
+    m_edge->addItem(u("下降沿"));
+    m_fields.insert(QStringLiteral("acq.edge"), m_edge);
+    f->addRow(u("触发边沿"), m_edge);
+    dbl(f, "acq.triggerLevel", u("触发阈值"), -10.0, 10.0, ac.triggerLevel, 3, u(" V"));
+    dbl(f, "acq.eventRate", u("衰荡重复频率（仿真）"), 1.0, 100000.0, ac.eventRate, 0, u(" Hz"));
+
+    // ---- 预处理 ----
+    f = group(left, u("信号预处理"));
+    check(f, "dsp.despike", u("自动去毛刺"), pp.despike);
+    dbl(f, "dsp.hampelK", u("毛刺阈值（×σ）"), 2.0, 20.0, pp.hampelK, 1);
+    dbl(f, "dsp.guard", u("关断后跳过"), 0.0, 100.0, pp.window.guard_us, 2, u(" µs"));
+    check(f, "dsp.manual", u("手动裁剪拟合区间"), pp.window.manual);
+    dbl(f, "dsp.manualStart", u("区间起点（相对触发）"), -1e6, 1e6, pp.window.manualStart_us, 2, u(" µs"));
+    dbl(f, "dsp.manualEnd", u("区间终点（相对触发）"), -1e6, 1e6, pp.window.manualEnd_us, 2, u(" µs"));
+
+    // ---- 拟合与报警 ----
+    f = group(left, u("拟合与报警"));
+    dbl(f, "fit.r2", u("R² 有效阈值"), 0.5, 1.0, pp.r2Threshold, 5);
+    dbl(f, "fit.snr", u("SNR 报警阈值"), 0.0, 1e6, pp.snrThreshold, 1);
+    dbl(f, "fit.kalmanQ", u("卡尔曼过程噪声 Q"), 0.0, 1e6, pp.kalmanQ, 4, u(" ppm²"));
+    dbl(f, "fit.kalmanR", u("卡尔曼测量噪声 R"), 1e-6, 1e6, pp.kalmanR, 4, u(" ppm²"));
+
+    // ---- 物理常量 ----
+    f = group(mid, u("物理参数"));
+    dbl(f, "phys.L", u("腔长"), 0.001, 100.0, pp.phys.cavityLength_m, 4, u(" m"));
+    dbl(f, "phys.n", u("样品折射率"), 1.0, 5.0, pp.phys.sampleIndex, 4);
+    dbl(f, "phys.d", u("样品厚度"), 0.0, 1000.0, pp.phys.sampleThickness_m * 1e3, 3, u(" mm"));
+    sciEdit(f, "phys.resp", u("探测器响应 (V/W)"), pp.phys.detectorResponse_V_per_W);
+    sciEdit(f, "phys.frontT", u("前腔镜透射率"), pp.phys.frontMirrorT);
+    dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
+    sciEdit(f, "phys.kPeak", u("峰值吸收系数 (cm⁻¹/ppm)"), pp.phys.kPeak);
+    integer(f, "phys.groups", u("重复测量组数"), 1, 100000, pp.phys.repeatGroups);
+
+    // ---- 存储 ----
+    f = group(mid, u("数据存储"));
+    m_root = new QLineEdit(QDir::toNativeSeparators(
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/CRDS_data")));
+    m_fields.insert(QStringLiteral("store.root"), m_root);
+    auto *browse = new QPushButton(u("…"));
+    browse->setFixedWidth(30);
+    auto *rootRow = new QHBoxLayout;
+    rootRow->addWidget(m_root, 1);
+    rootRow->addWidget(browse);
+    f->addRow(u("根目录"), rootRow);
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, u("选择数据根目录"), m_root->text());
+        if (!dir.isEmpty())
+            m_root->setText(QDir::toNativeSeparators(dir));
+    });
+    m_sample = new QLineEdit(QStringLiteral("S001"));
+    m_fields.insert(QStringLiteral("store.sample"), m_sample);
+    f->addRow(u("样品编号"), m_sample);
+
+    // ---- 仿真 ----
+    f = group(right, u("仿真采集卡"));
+    dbl(f, "sim.R", u("镜面反射率"), 0.9, 0.9999999, sp.mirrorR, 7);
+    dbl(f, "sim.L", u("仿真腔长"), 0.01, 10.0, sp.cavityLength_m, 3, u(" m"));
+    dbl(f, "sim.tOff", u("激光关断延时"), 0.0, 1000.0, sp.tOff_us, 2, u(" µs"));
+    dbl(f, "sim.amp", u("信号幅值"), 0.1, 10000.0, sp.amplitude_V * 1e3, 1, u(" mV"));
+    dbl(f, "sim.noise", u("噪声 σ"), 0.0, 1000.0, sp.noise_V * 1e3, 3, u(" mV"));
+    dbl(f, "sim.spike", u("毛刺概率"), 0.0, 1.0, sp.spikeProb, 3);
+    dbl(f, "sim.conc", u("气体浓度"), 0.0, 1e6, sp.concentration_ppm, 2, u(" ppm"));
+    dbl(f, "sim.drift", u("浓度漂移幅度"), 0.0, 1e5, sp.concDriftAmp_ppm, 2, u(" ppm"));
+    dbl(f, "sim.center", u("谱线中心"), 1.0, 1e5, sp.lineCenter, 4, u(" cm⁻¹"));
+    dbl(f, "sim.hwhm", u("谱线半宽"), 1e-4, 100.0, sp.lineHWHM, 4, u(" cm⁻¹"));
+    check(f, "sim.scan", u("波长扫描模式"), sp.scan);
+    dbl(f, "sim.scanStart", u("扫描起点"), 1.0, 1e5, sp.scanStart, 4, u(" cm⁻¹"));
+    dbl(f, "sim.scanStop", u("扫描终点"), 1.0, 1e5, sp.scanStop, 4, u(" cm⁻¹"));
+    dbl(f, "sim.scanStep", u("扫描步长"), 1e-4, 100.0, sp.scanStep, 4, u(" cm⁻¹"));
+    integer(f, "sim.fitsPerStep", u("每点测量组数"), 1, 10000, sp.fitsPerStep);
+
+    f = group(right, u("故障注入（立即生效）"));
+    check(f, "sim.faultOpen", u("通道断路"), false);
+    check(f, "sim.faultTrig", u("触发丢失"), false);
+    check(f, "sim.faultLost", u("采集卡掉线"), false);
+
+    left->addStretch();
+    mid->addStretch();
+    right->addStretch();
+
+    // 仿真参数改动立即生效
+    for (auto it = m_fields.cbegin(); it != m_fields.cend(); ++it) {
+        if (!it.key().startsWith(QStringLiteral("sim.")))
+            continue;
+        if (auto *c = qobject_cast<QCheckBox *>(it.value()))
+            connect(c, &QCheckBox::toggled, this, &ParamPage::simParamsChanged);
+        else if (auto *s = qobject_cast<QDoubleSpinBox *>(it.value()))
+            connect(s, &QDoubleSpinBox::editingFinished, this, &ParamPage::simParamsChanged);
+        else if (auto *s2 = qobject_cast<QSpinBox *>(it.value()))
+            connect(s2, &QSpinBox::editingFinished, this, &ParamPage::simParamsChanged);
+    }
+
+    // ---- 按钮 ----
+    auto *btns = new QHBoxLayout;
+    auto *apply = new QPushButton(u("应用参数"));
+    auto *save = new QPushButton(u("保存为模板…"));
+    auto *load = new QPushButton(u("调取模板…"));
+    btns->addWidget(apply);
+    btns->addStretch();
+    btns->addWidget(save);
+    btns->addWidget(load);
+    outer->addLayout(btns);
+    connect(apply, &QPushButton::clicked, this, [this] {
+        saveSettings();
+        emit applyRequested();
+    });
+    connect(save, &QPushButton::clicked, this, &ParamPage::saveTemplate);
+    connect(load, &QPushButton::clicked, this, &ParamPage::loadTemplate);
+
+    loadSettings();
+}
+
+QDoubleSpinBox *ParamPage::dbl(QFormLayout *f, const QString &key, const QString &label, double lo, double hi,
+                               double val, int decimals, const QString &suffix)
+{
+    auto *w = new QDoubleSpinBox;
+    w->setDecimals(decimals);
+    w->setRange(lo, hi);
+    w->setValue(val);
+    w->setSuffix(suffix);
+    w->setKeyboardTracking(false);
+    w->setAccelerated(true);
+    m_fields.insert(key, w);
+    f->addRow(label, w);
+    return w;
+}
+
+QSpinBox *ParamPage::integer(QFormLayout *f, const QString &key, const QString &label, int lo, int hi, int val,
+                             const QString &suffix)
+{
+    auto *w = new QSpinBox;
+    w->setRange(lo, hi);
+    w->setValue(val);
+    w->setSuffix(suffix);
+    w->setKeyboardTracking(false);
+    w->setAccelerated(true);
+    m_fields.insert(key, w);
+    f->addRow(label, w);
+    return w;
+}
+
+QCheckBox *ParamPage::check(QFormLayout *f, const QString &key, const QString &label, bool val)
+{
+    auto *w = new QCheckBox;
+    w->setChecked(val);
+    m_fields.insert(key, w);
+    f->addRow(label, w);
+    return w;
+}
+
+QLineEdit *ParamPage::sciEdit(QFormLayout *f, const QString &key, const QString &label, double val)
+{
+    auto *w = new QLineEdit(QString::number(val, 'g', 8));
+    auto *v = new QDoubleValidator(w);
+    v->setNotation(QDoubleValidator::ScientificNotation);
+    v->setLocale(QLocale::c());
+    w->setValidator(v);
+    m_fields.insert(key, w);
+    f->addRow(label, w);
+    return w;
+}
+
+double ParamPage::d(const QString &key) const
+{
+    auto *w = qobject_cast<QDoubleSpinBox *>(m_fields.value(key));
+    return w ? w->value() : 0.0;
+}
+
+int ParamPage::i(const QString &key) const
+{
+    auto *w = qobject_cast<QSpinBox *>(m_fields.value(key));
+    return w ? w->value() : 0;
+}
+
+bool ParamPage::b(const QString &key) const
+{
+    auto *w = qobject_cast<QCheckBox *>(m_fields.value(key));
+    return w && w->isChecked();
+}
+
+double ParamPage::sci(const QString &key) const
+{
+    auto *w = qobject_cast<QLineEdit *>(m_fields.value(key));
+    return w ? QLocale::c().toDouble(w->text()) : 0.0;
+}
+
+crds::AcqConfig ParamPage::acqConfig() const
+{
+    crds::AcqConfig c;
+    c.sampleRate = d(QStringLiteral("acq.sampleRate")) * 1e6;
+    c.recordLength = i(QStringLiteral("acq.recordLength"));
+    c.preTrigger = i(QStringLiteral("acq.preTrigger"));
+    c.averages = i(QStringLiteral("acq.averages"));
+    c.edge = m_edge->currentIndex() == 0 ? crds::TriggerEdge::Rising : crds::TriggerEdge::Falling;
+    c.triggerLevel = d(QStringLiteral("acq.triggerLevel"));
+    c.eventRate = d(QStringLiteral("acq.eventRate"));
+    return c;
+}
+
+crds::ProcParams ParamPage::procParams() const
+{
+    crds::ProcParams p;
+    p.despike = b(QStringLiteral("dsp.despike"));
+    p.hampelK = d(QStringLiteral("dsp.hampelK"));
+    p.window.guard_us = d(QStringLiteral("dsp.guard"));
+    p.window.manual = b(QStringLiteral("dsp.manual"));
+    p.window.manualStart_us = d(QStringLiteral("dsp.manualStart"));
+    p.window.manualEnd_us = d(QStringLiteral("dsp.manualEnd"));
+    p.r2Threshold = d(QStringLiteral("fit.r2"));
+    p.snrThreshold = d(QStringLiteral("fit.snr"));
+    p.kalmanQ = d(QStringLiteral("fit.kalmanQ"));
+    p.kalmanR = d(QStringLiteral("fit.kalmanR"));
+    p.phys.cavityLength_m = d(QStringLiteral("phys.L"));
+    p.phys.sampleIndex = d(QStringLiteral("phys.n"));
+    p.phys.sampleThickness_m = d(QStringLiteral("phys.d")) * 1e-3;
+    p.phys.detectorResponse_V_per_W = sci(QStringLiteral("phys.resp"));
+    p.phys.frontMirrorT = sci(QStringLiteral("phys.frontT"));
+    p.phys.tau0_us = d(QStringLiteral("phys.tau0"));
+    p.phys.kPeak = sci(QStringLiteral("phys.kPeak"));
+    p.phys.repeatGroups = i(QStringLiteral("phys.groups"));
+    return p;
+}
+
+crds::SimParams ParamPage::simParams() const
+{
+    crds::SimParams s;
+    s.mirrorR = d(QStringLiteral("sim.R"));
+    s.cavityLength_m = d(QStringLiteral("sim.L"));
+    s.tOff_us = d(QStringLiteral("sim.tOff"));
+    s.amplitude_V = d(QStringLiteral("sim.amp")) * 1e-3;
+    s.noise_V = d(QStringLiteral("sim.noise")) * 1e-3;
+    s.spikeProb = d(QStringLiteral("sim.spike"));
+    s.concentration_ppm = d(QStringLiteral("sim.conc"));
+    s.concDriftAmp_ppm = d(QStringLiteral("sim.drift"));
+    s.lineCenter = d(QStringLiteral("sim.center"));
+    s.fixedWavenumber = s.lineCenter;
+    s.lineHWHM = d(QStringLiteral("sim.hwhm"));
+    s.kPeak = sci(QStringLiteral("phys.kPeak"));  // 仿真与反演用同一个标定值
+    s.scan = b(QStringLiteral("sim.scan"));
+    s.scanStart = d(QStringLiteral("sim.scanStart"));
+    s.scanStop = d(QStringLiteral("sim.scanStop"));
+    s.scanStep = d(QStringLiteral("sim.scanStep"));
+    s.fitsPerStep = i(QStringLiteral("sim.fitsPerStep"));
+    s.faultChannelOpen = b(QStringLiteral("sim.faultOpen"));
+    s.faultTriggerLost = b(QStringLiteral("sim.faultTrig"));
+    s.faultDeviceLost = b(QStringLiteral("sim.faultLost"));
+    return s;
+}
+
+QString ParamPage::dataRoot() const
+{
+    return m_root->text();
+}
+
+QString ParamPage::sampleId() const
+{
+    return m_sample->text();
+}
+
+void ParamPage::setTau0us(double tau0_us)
+{
+    if (auto *w = qobject_cast<QDoubleSpinBox *>(m_fields.value(QStringLiteral("phys.tau0"))))
+        w->setValue(tau0_us);
+    saveSettings();
+}
+
+QJsonObject ParamPage::toJson() const
+{
+    QJsonObject o;
+    for (auto it = m_fields.cbegin(); it != m_fields.cend(); ++it) {
+        if (it.key().startsWith(QStringLiteral("sim.fault")))
+            continue;  // 故障注入不进模板
+        QWidget *w = it.value();
+        if (auto *x = qobject_cast<QDoubleSpinBox *>(w))
+            o.insert(it.key(), x->value());
+        else if (auto *x2 = qobject_cast<QSpinBox *>(w))
+            o.insert(it.key(), x2->value());
+        else if (auto *x3 = qobject_cast<QCheckBox *>(w))
+            o.insert(it.key(), x3->isChecked());
+        else if (auto *x4 = qobject_cast<QComboBox *>(w))
+            o.insert(it.key(), x4->currentIndex());
+        else if (auto *x5 = qobject_cast<QLineEdit *>(w))
+            o.insert(it.key(), x5->text());
+    }
+    return o;
+}
+
+void ParamPage::fromJson(const QJsonObject &o)
+{
+    for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
+        QWidget *w = m_fields.value(it.key());
+        if (!w)
+            continue;  // 旧模板里的多余字段忽略
+        if (auto *x = qobject_cast<QDoubleSpinBox *>(w))
+            x->setValue(it.value().toDouble(x->value()));
+        else if (auto *x2 = qobject_cast<QSpinBox *>(w))
+            x2->setValue(it.value().toInt(x2->value()));
+        else if (auto *x3 = qobject_cast<QCheckBox *>(w))
+            x3->setChecked(it.value().toBool(x3->isChecked()));
+        else if (auto *x4 = qobject_cast<QComboBox *>(w))
+            x4->setCurrentIndex(it.value().toInt(x4->currentIndex()));
+        else if (auto *x5 = qobject_cast<QLineEdit *>(w))
+            x5->setText(it.value().toString(x5->text()));
+    }
+}
+
+void ParamPage::saveSettings() const
+{
+    QSettings s;
+    s.setValue(QStringLiteral("crds/params"), QString::fromUtf8(QJsonDocument(toJson()).toJson(QJsonDocument::Compact)));
+}
+
+void ParamPage::loadSettings()
+{
+    QSettings s;
+    const QByteArray raw = s.value(QStringLiteral("crds/params")).toString().toUtf8();
+    if (raw.isEmpty())
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    if (doc.isObject())
+        fromJson(doc.object());
+}
+
+void ParamPage::saveTemplate()
+{
+    const QString path = QFileDialog::getSaveFileName(this, u("保存参数模板"), QStringLiteral("crds_template.json"),
+                                                      u("参数模板 (*.json)"));
+    if (path.isEmpty())
+        return;
+    QJsonObject root;
+    root.insert(QStringLiteral("type"), QStringLiteral("crds-param-template"));
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("params"), toJson());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, u("保存失败"), f.errorString());
+        return;
+    }
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+void ParamPage::loadTemplate()
+{
+    const QString path = QFileDialog::getOpenFileName(this, u("调取参数模板"), QString(), u("参数模板 (*.json)"));
+    if (path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, u("打开失败"), f.errorString());
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("type")).toString() != QStringLiteral("crds-param-template")) {
+        QMessageBox::warning(this, u("格式错误"), u("不是 CRDS 参数模板文件"));
+        return;
+    }
+    fromJson(root.value(QStringLiteral("params")).toObject());
+    saveSettings();
+    emit applyRequested();
+    emit simParamsChanged();
+}
