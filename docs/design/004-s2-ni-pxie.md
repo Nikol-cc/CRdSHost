@@ -1,16 +1,18 @@
 # 004 S2 方案：NI 采集接入（样机 PCIe-6363 → 正式 PXIe-5160）与规格书剩余功能
 
-状态：草案，待负责人确认 · 2026-12-01
+状态：草案，待负责人确认 · 2026-12-01（同日更新：Windows 与 Linux 双平台）
 依据：需方《采购技术规格书》第 3 章（原文只在私有资料里保存，仓库不放原文、不写需方名称）；负责人 2026-12-01 决定“先按 PXIe-1071 实现”，并确认数字化仪为 **NI PXIe-5160**。
 
 ## 0. 路线（负责人 2026-12-01 决定）
 
 | 阶段 | 运行环境 | 采集硬件 | 驱动 |
 |---|---|---|---|
-| **样机（先做）** | Ubuntu（NI 支持的 LTS 版本），台式机/工控机 | **NI PCIe-6363**（X 系列多功能 DAQ） | **NI-DAQmx**（Linux 版） |
-| **正式** | Ubuntu，PXIe-1071 机箱（嵌入式控制器或 MXI 远程） | **NI PXIe-5160** 数字化仪 | **NI-SCOPE**（Linux 版） |
+| **样机（先做）** | Windows 与 Ubuntu 同步开发测试，台式机/工控机 | **NI PCIe-6363**（X 系列多功能 DAQ） | **NI-DAQmx**（Windows / Linux 版） |
+| **正式** | 大概率 Windows，小概率 Linux；PXIe-1071 机箱（嵌入式控制器或 MXI 远程） | **NI PXIe-5160** 数字化仪 | **NI-SCOPE**（Windows / Linux 版） |
 
 两者都实现 `IDigitizer`，界面和算法不变，参数页切换采集卡类型。
+
+**目标平台（负责人 2026-12-01，PR #27 评论）**：Windows 要同步开发测试，最终产品大概率是 Windows，小概率是 Linux。因此两个平台同等对待：CI 的 Windows 与 Linux 任务都是合并门槛；驱动加载两套库名都保留（`nicaiu.dll` / `libnidaqmx.so`，`niScope_64.dll` / `libniScope.so`）；发布包两种都要能出（Windows 安装包 / Linux AppImage 或 deb）。
 
 ### 0.1 PCIe-6363 样机的能力与偏离
 
@@ -35,10 +37,10 @@
 
 **已确认**：数字化仪为 **NI PXIe-5160**（NI-SCOPE 驱动）。
 
-**运行环境变更（负责人 2026-12-01）**：规格书 3.1-3 的“Windows 专业版计算机环境”已改变，**目标系统不能使用 Windows，改为 Linux**。
+**运行环境（负责人 2026-12-01，后更新）**：曾决定改为 Linux；随后更新为 **Windows 与 Linux 同步开发测试，最终大概率 Windows（与规格书 3.1-3 一致），小概率 Linux**。以下 Linux 相关事项在选 Linux 时适用：
 - NI-SCOPE 有官方 Linux（x86_64）版，PXIe-5160/5162 在其支持列表中（通过 `ni-scope` + `ni-scope-daqmx` 包安装）；NI Linux Device Drivers 支持 RHEL、openSUSE Leap、Ubuntu LTS 三个发行版，只支持 64 位
 - 已知限制：NI 驱动在开启 IOMMU 的系统上 DMA 不工作，需在内核参数里关闭（`intel_iommu=off` / `amd_iommu=off`）；系统不能休眠
-- 对上位机的影响：驱动动态加载改为 `dlopen("libniScope.so")`（Windows 版 `niScope_64.dll` 保留为可选）；发布包改为 Linux（AppImage 或 deb/rpm，按发行版定）；CI 的 Linux 任务升为主验证平台，Windows 任务保留做编译检查；开发仍可在负责人的 Windows + Qt 上进行
+- 对上位机的影响：驱动在两个平台都运行时动态加载（Windows `LoadLibrary`，Linux `dlopen`）；CI 两个平台都编译并跑全部测试；负责人在 Windows + Qt 上做界面验收
 - 现有代码已跨平台（纯 C++17 + Qt，CI 一直在 Linux 上编译和跑测试），无需重写
 
 ### 1.1 PXIe-5160 关键参数及对设计的影响
@@ -122,7 +124,7 @@
 ## 7. 待需方确认
 
 1. PXIe-5160 是 2 通道还是 4 通道型号、序列号；探测器输出幅度和输出阻抗（决定 50 Ω / 1 MΩ 和量程）
-2. 控制器类型：嵌入式控制器（如 PXIe-8xxx）还是 MXI 远程连接到台式机；**Linux 发行版及版本**（需在 NI 支持列表内：RHEL / openSUSE Leap / Ubuntu LTS）
+2. 控制器类型：嵌入式控制器（如 PXIe-8xxx）还是 MXI 远程连接到台式机；最终操作系统（Windows 版本，或 Linux 发行版及版本——需在 NI 支持列表内：RHEL / openSUSE Leap / Ubuntu LTS）
 3. TTL 触发接到 5160 的哪个口（CH1、TRIG 还是 PFI 0）；DG645 是否需要上位机控制
 4. 温压流速、气象、激光 DAC、PLC 的接口与协议
 5. 待测气体与谱线参数（用于气体标定库默认值）

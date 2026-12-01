@@ -140,7 +140,7 @@ bool Library::load(const std::string &path, std::string *err)
         return true;
     }
     if (err)
-        *err = "无法加载 NI-DAQmx 驱动库（请确认已安装 NI-DAQmx for Linux）：" + reasons;
+        *err = "无法加载 NI-DAQmx 驱动库（请确认已安装 NI-DAQmx：Windows 版或 Linux 版）：" + reasons;
     return false;
 }
 
