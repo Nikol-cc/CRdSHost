@@ -29,6 +29,14 @@ struct DigitizerChoice {
 // 两个选择是否会得到同一张采集卡、同样的通道配置（相同则不必重建）
 bool sameDigitizerChoice(const DigitizerChoice &a, const DigitizerChoice &b);
 
+// 空腔 τ0 所属采集卡的标识，随 τ0 一起保存：仿真卡为 "sim"；NI 卡为 "daqmx:<序列号>"，
+// 序列号去掉 0x 前缀、前导零和首尾空格并转大写（"0x1a2b" 与 "1A2B" 是同一张卡），
+// 序列号为空（第一张卡）记为 "daqmx:first"。通道、TTL 开关等配置不影响标识
+std::string calibrationKey(const DigitizerChoice &choice);
+// 参数页保存的 τ0 能否用于当前采集卡：τ0 > 0，且标定时的采集卡标识非空并与当前一致。
+// 标识为空（旧版本保存、来源不明）一律视为不可用
+bool tau0AppliesTo(double tau0_us, const std::string &calibratedKey, const std::string &currentKey);
+
 class DigitizerFactory {
 public:
     DigitizerFactory();

@@ -2,6 +2,7 @@
 
 #include "SimDigitizer.h"
 
+#include <cctype>
 #include <utility>
 
 namespace crds {
@@ -20,6 +21,26 @@ public:
     {
     }
 };
+
+// 序列号规范化：去首尾空格、0x 前缀、前导零，转大写
+std::string normalizedSerial(const std::string &s)
+{
+    size_t b = 0;
+    size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+        ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+        --e;
+    if (e - b >= 2 && s[b] == '0' && (s[b + 1] == 'x' || s[b + 1] == 'X'))
+        b += 2;
+    while (e - b > 1 && s[b] == '0')
+        ++b;
+    std::string out;
+    out.reserve(e - b);
+    for (size_t i = b; i < e; ++i)
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(s[i]))));
+    return out;
+}
 
 } // namespace
 
@@ -52,6 +73,19 @@ bool sameDigitizerChoice(const DigitizerChoice &a, const DigitizerChoice &b)
            x.terminalConfig == y.terminalConfig && x.rangeV == y.rangeV && x.readTimeoutS == y.readTimeoutS &&
            x.triggerLostAfterTimeouts == y.triggerLostAfterTimeouts &&
            x.maxSingleChannelRate == y.maxSingleChannelRate && x.maxAggregateRate == y.maxAggregateRate;
+}
+
+std::string calibrationKey(const DigitizerChoice &choice)
+{
+    if (choice.kind == DigitizerKind::Sim)
+        return "sim";
+    const std::string sn = normalizedSerial(choice.serial);
+    return std::string(digitizerKindKey(choice.kind)) + ":" + (sn.empty() ? std::string("first") : sn);
+}
+
+bool tau0AppliesTo(double tau0_us, const std::string &calibratedKey, const std::string &currentKey)
+{
+    return tau0_us > 0.0 && !calibratedKey.empty() && calibratedKey == currentKey;
 }
 
 DigitizerFactory::DigitizerFactory() = default;

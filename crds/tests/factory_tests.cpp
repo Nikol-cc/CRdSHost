@@ -1,5 +1,5 @@
 // 采集卡工厂测试（S2.3）：类型键互转、仿真卡创建、NI-DAQmx 按序列号选卡、驱动缺失、
-// 驱动函数表的共享所有权（工厂先销毁也不悬空）、引擎换卡时的 τ0 与录制保护。
+// 驱动函数表的共享所有权（工厂先销毁也不悬空）、引擎换卡时的 τ0 与录制保护、τ0 与采集卡关联。
 // 用假驱动函数表，无需真卡和 NI 驱动。
 #include "acq/DigitizerFactory.h"
 #include "acq/SimDigitizer.h"
@@ -376,6 +376,62 @@ void testSwitchRefusedWhileRecording()
     fs::remove_all(root, ec);
 }
 
+// 回归（PR #30 第 2 轮审查 P2）：空腔 τ0 与标定时的采集卡关联，
+// 在 NI 卡 A 上标定的值不能用于 NI 卡 B，来源不明（旧版本保存）的值也不能用于真卡
+void testCalibrationKey()
+{
+    std::printf("[τ0 与采集卡关联]\n");
+    DigitizerChoice sim;
+    DigitizerChoice a;
+    a.kind = DigitizerKind::Daqmx;
+    a.serial = "0x1A2B";
+    DigitizerChoice a2 = a;
+    a2.serial = " 1a2b ";
+    DigitizerChoice a3 = a;
+    a3.serial = "0x00001A2B";
+    a3.daqmx.acquireTtl = true;
+    DigitizerChoice b = a;
+    b.serial = "0x3C4D";
+    DigitizerChoice first = a;
+    first.serial.clear();
+
+    check(calibrationKey(sim) == "sim", "仿真卡标识");
+    check(calibrationKey(a) == "daqmx:1A2B", "NI 卡标识含规范化的序列号");
+    check(calibrationKey(a2) == calibrationKey(a) && calibrationKey(a3) == calibrationKey(a),
+          "序列号写法（0x、大小写、前导零、空格）和 TTL 开关不影响标识");
+    check(calibrationKey(b) != calibrationKey(a), "不同序列号标识不同");
+    check(calibrationKey(first) == "daqmx:first", "序列号为空（第一张卡）单独标识");
+    check(calibrationKey(sim) != calibrationKey(first), "仿真卡与 NI 卡标识不同");
+
+    const std::string ka = calibrationKey(a);
+    const std::string kb = calibrationKey(b);
+    check(tau0AppliesTo(40.0, ka, ka), "同一张卡：τ0 可用");
+    check(!tau0AppliesTo(40.0, ka, kb), "A 卡上标定的 τ0 不能用于 B 卡");
+    check(!tau0AppliesTo(40.0, "", ka), "没有记录标定采集卡（旧版本保存）：不可用");
+    check(!tau0AppliesTo(40.0, "sim", ka), "仿真卡上的值不能用于真卡");
+    check(!tau0AppliesTo(0.0, ka, ka), "τ0 = 0（未标定）：不可用");
+    check(!tau0AppliesTo(40.0, ka, ""), "当前采集卡标识为空：不可用");
+
+    // 审查场景：A 卡标定 → 参数页改选 B 卡 → 换卡后按标识决定下发的 τ0（工作台 applyParams 的做法）
+    CrdsEngine eng;
+    DigitizerFactory f;
+    f.setDaqmxApiForTest(makeFakeApi());
+    std::string err;
+    check(eng.setDigitizer(f.create(a, &err), &err), "打开 A 卡（0x1A2B）");
+    ProcParams pp;
+    pp.phys.tau0_us = 40.0;  // A 卡上的标定值，参数页记下标识 ka
+    eng.setParams(pp);
+    check(std::fabs(eng.stats().tau0_us - 40.0) < 1e-9, "A 卡上 τ0 生效");
+    check(eng.setDigitizer(f.create(b, &err), &err), "换到 B 卡（0x3C4D）");
+    pp.phys.tau0_us = tau0AppliesTo(40.0, ka, kb) ? 40.0 : 0.0;
+    eng.setParams(pp);
+    check(eng.stats().tau0_us == 0.0, "换到 B 卡后不沿用 A 卡的 τ0");
+    check(eng.setDigitizer(f.create(a, &err), &err), "换回 A 卡");
+    pp.phys.tau0_us = tau0AppliesTo(40.0, ka, ka) ? 40.0 : 0.0;
+    eng.setParams(pp);
+    check(std::fabs(eng.stats().tau0_us - 40.0) < 1e-9, "换回 A 卡后 A 卡的标定值可用");
+}
+
 } // namespace
 
 int main()
@@ -388,6 +444,7 @@ int main()
     testApiOwnership();
     testSwitchClearsTau0();
     testSwitchRefusedWhileRecording();
+    testCalibrationKey();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
