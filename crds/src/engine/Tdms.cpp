@@ -642,6 +642,23 @@ bool Writer::writeSegmentImpl(const std::vector<ChannelData> &channels, std::str
             };
             return depth(a) < depth(b);
         });
+        // 带原始数据的通道必须严格按实际写入顺序排在元数据里：读取方按元数据中的顺序切分原始数据。
+        // 只靠上面的按深度排序时，先设了属性的通道会排到前面，造成数据串道。
+        {
+            std::vector<std::string> ordered;
+            ordered.reserve(paths.size());
+            for (const std::string &p : paths) {
+                bool raw = false;
+                for (const IndexEntry &e : index)
+                    if (e.path == p)
+                        raw = true;
+                if (!raw)
+                    ordered.push_back(p);
+            }
+            for (const IndexEntry &e : index)
+                ordered.push_back(e.path);
+            paths.swap(ordered);
+        }
 
         putU32(meta, static_cast<uint32_t>(paths.size()));
         for (const std::string &p : paths) {
