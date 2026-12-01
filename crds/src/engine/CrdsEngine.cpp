@@ -21,10 +21,27 @@ CrdsEngine::~CrdsEngine()
     stopRecording();
 }
 
-void CrdsEngine::setDigitizer(std::unique_ptr<IDigitizer> d)
+bool CrdsEngine::setDigitizer(std::unique_ptr<IDigitizer> d, std::string *err)
 {
+    {
+        // 录制文件的 digitizer 元数据在开始录制时写定，换卡后不能继续写同一个文件
+        std::lock_guard<std::mutex> lk(m_writerMutex);
+        if (m_recording.load()) {
+            if (err)
+                *err = "录制中不能更换采集卡，请先停止录制";
+            return false;
+        }
+    }
     stop();
     m_digitizer = std::move(d);
+    // τ0 属于原来那套采集链（例如仿真腔理论值），换卡后不能当作新卡的标定值
+    m_tau0_s = 0.0;
+    {
+        std::lock_guard<std::mutex> lk(m_paramMutex);
+        m_params.phys.tau0_us = 0.0;
+        m_paramsDirty = true;
+    }
+    return true;
 }
 
 void CrdsEngine::setCallbacks(Callbacks cb)

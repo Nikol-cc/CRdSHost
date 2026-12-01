@@ -60,7 +60,10 @@ public:
     CrdsEngine();
     ~CrdsEngine();
 
-    void setDigitizer(std::unique_ptr<IDigitizer> d);  // 只能在停止状态调用
+    // 更换采集卡（会先停止采集）。录制中拒绝更换并返回 false：录制文件的 digitizer 元数据在开始录制时写定，
+    // 换卡后继续写会把新卡数据记在旧卡名下。成功更换后清除 τ0（含缓存）：τ0 属于原来那套采集链，
+    // 由调用方重新下发可信的标定值（setParams / setTau0us / 空腔标定）
+    bool setDigitizer(std::unique_ptr<IDigitizer> d, std::string *err = nullptr);
     IDigitizer *digitizer() const { return m_digitizer.get(); }
 
     void setCallbacks(Callbacks cb);  // 只能在停止状态调用
@@ -82,6 +85,7 @@ public:
 
     bool startRecording(const std::string &root, const std::string &sampleId, std::string *err);
     void stopRecording();
+    bool recording() const { return m_recording.load(); }
 
     EngineStats stats() const;
 
