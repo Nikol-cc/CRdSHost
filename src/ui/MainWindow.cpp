@@ -87,6 +87,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     connect(m_link, &DeviceLink::connectionChanged, this, &MainWindow::onConnectionChanged);
     connect(m_link, &DeviceLink::linkClosed, this, &MainWindow::onLinkClosed);
+    connect(m_link, &DeviceLink::dataStall, this, &MainWindow::onDataStall);
     connect(m_link, &DeviceLink::rawData, this, &MainWindow::onRawData);
     connect(m_link, &DeviceLink::rxBytes, this, &MainWindow::onRxBytes);
     connect(m_link, &DeviceLink::localLog, this, &MainWindow::onLogEntry);
@@ -450,8 +451,27 @@ void MainWindow::onConnectClicked()
 void MainWindow::onConnectionChanged(bool connected, const QString &desc)
 {
     m_connected = connected;
-    m_statusConn->setText(desc);
-    m_statusConn->setStyleSheet(connected ? QStringLiteral("color: #2a9d3a;") : QString());
+    m_connDesc = desc;
+    if (!connected)
+        m_dataStalled = false;
+    refreshConnStatus();
+}
+
+void MainWindow::onDataStall(bool stalled)
+{
+    m_dataStalled = stalled;
+    refreshConnStatus();
+}
+
+void MainWindow::refreshConnStatus()
+{
+    if (m_connected && m_dataStalled) {
+        m_statusConn->setText(m_connDesc + QString::fromUtf8("（无数据）"));
+        m_statusConn->setStyleSheet(QStringLiteral("color: #e67e22;"));   // 橙色：已连接但设备不发数据
+        return;
+    }
+    m_statusConn->setText(m_connDesc);
+    m_statusConn->setStyleSheet(m_connected ? QStringLiteral("color: #2a9d3a;") : QString());
 }
 
 void MainWindow::onLinkClosed(quint64 attempt, const QString &reason)
