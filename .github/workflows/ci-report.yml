@@ -1,0 +1,70 @@
+name: CI report
+
+# 此文件合并到默认分支后生效；失败和取消同样触发汇报。
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ci-report-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Report platform results
+        uses: actions/github-script@v8
+        with:
+          script: |
+            // 仅使用 GitHub API 元数据；禁止检出 PR、下载产物或执行 PR 内容。
+            const run = context.payload.workflow_run;
+            const repo = context.repo;
+            if (run.event !== 'pull_request' || run.status !== 'completed' ||
+                run.path !== '.github/workflows/build.yml' ||
+                run.repository.full_name !== repo.owner + '/' + repo.repo) return;
+            const sha = run.head_sha;
+            if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('无效的运行 head SHA');
+            let candidates = run.pull_requests || [];
+            // fork 等情况下 payload 的 pull_requests 可能为空，按提交关联查询。
+            if (!candidates.length) {
+              candidates = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit,
+                {...repo, commit_sha: sha, per_page: 100});
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+              {...repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100});
+            function result(name) {
+              const found = jobs.filter(j => j.name === name);
+              if (found.length !== 1) return '⚠️ missing/ambiguous';
+              const j = found[0];
+              if (j.status !== 'completed') return '⚠️ ' + j.status;
+              return j.conclusion === 'success' ? '✅' : '❌ ' + (j.conclusion || 'unknown');
+            }
+            const windows = result('windows'), linux = result('linux');
+            const marker = '<!-- crds-ci-report:' + run.id + ' -->';
+            for (const candidate of candidates) {
+              const {data: pr} = await github.rest.pulls.get({...repo, pull_number: candidate.number});
+              // 仅汇报当前 head，过期运行不产生可能被误认成当前结果的评论。
+              if (pr.state !== 'open' || pr.base.repo.full_name !== run.repository.full_name ||
+                  pr.head.sha !== sha) continue;
+              let first = '[CI → Claude][汇报] CI：windows ' + windows + ' linux ' + linux + ' head ' + sha.slice(0, 7);
+              if (run.conclusion !== 'success') first += '；run ' + run.conclusion;
+              const body = first + '\n\nhead ' + sha + '\n[build run](' + run.html_url +
+                ') · attempt ' + run.run_attempt + ' · overall ' + run.conclusion +
+                '\n仅在双平台成功且 head 与 PR 当前 head 一致时满足 CI 门槛。\n\n' + marker;
+              const comments = await github.paginate(github.rest.issues.listComments,
+                {...repo, issue_number: pr.number, per_page: 100});
+              const previous = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+              // 在写入前再次确认 head，缩短新提交与评论之间的竞争窗口。
+              const {data: current} = await github.rest.pulls.get({...repo, pull_number: pr.number});
+              if (current.head.sha !== sha || current.state !== 'open') continue;
+              if (previous) await github.rest.issues.updateComment({...repo, comment_id: previous.id, body});
+              else await github.rest.issues.createComment({...repo, issue_number: pr.number, body});
+            }
