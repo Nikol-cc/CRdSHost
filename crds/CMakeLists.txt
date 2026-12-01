@@ -1,0 +1,83 @@
+# CRDS 仿真闭环（方案 003）
+# 顶层 CMakeLists.txt 里加一行：add_subdirectory(crds)
+cmake_minimum_required(VERSION 3.16)
+project(CrdsS1 LANGUAGES CXX)
+
+option(CRDS_BUILD_UI "构建 Qt 界面（关闭后只编译算法核心和测试）" ON)
+option(CRDS_BUILD_TESTS "构建核心测试" ON)
+
+if(NOT CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
+
+find_package(Threads REQUIRED)
+
+# ---- 纯 C++ 核心：采集抽象 / 仿真 / 预处理 / 算法 / 引擎 / TXT 存储 ----
+add_library(crds_core STATIC
+    src/acq/AcqTypes.cpp      src/acq/AcqTypes.h
+    src/acq/IDigitizer.h
+    src/acq/SimModel.cpp      src/acq/SimModel.h
+    src/acq/SimDigitizer.cpp  src/acq/SimDigitizer.h
+    src/dsp/Dsp.cpp           src/dsp/Dsp.h
+    src/algo/ExpFit.cpp       src/algo/ExpFit.h
+    src/algo/Analysis.h
+    src/engine/Results.cpp    src/engine/Results.h
+    src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
+)
+target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(crds_core PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(crds_core PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(crds_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(CRDS_BUILD_TESTS)
+    enable_testing()
+    add_executable(crds_core_tests tests/core_tests.cpp)
+    target_link_libraries(crds_core_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_core_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_core_tests COMMAND crds_core_tests)
+endif()
+
+# ---- Qt 界面 ----
+if(CRDS_BUILD_UI)
+    set(CMAKE_AUTOMOC ON)
+    find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets)
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+
+    add_library(crds_ui STATIC
+        src/ui/FramePlotWidget.cpp src/ui/FramePlotWidget.h
+        src/ui/CrdsEngineQt.cpp    src/ui/CrdsEngineQt.h
+        src/ui/ParamPage.cpp       src/ui/ParamPage.h
+        src/ui/ScopePage.cpp       src/ui/ScopePage.h
+        src/ui/AnalysisPage.cpp    src/ui/AnalysisPage.h
+        src/ui/CrdsWorkbench.cpp   src/ui/CrdsWorkbench.h
+    )
+    target_link_libraries(crds_ui PUBLIC crds_core Qt${QT_VERSION_MAJOR}::Widgets)
+    target_include_directories(crds_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(crds_ui PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(crds_ui PRIVATE -Wall -Wextra)
+    endif()
+
+    # 独立可运行的工作台程序，不依赖现有 MainWindow
+    add_executable(CRdSWorkbench WIN32 src/ui/workbench_main.cpp)
+    target_link_libraries(CRdSWorkbench PRIVATE crds_ui)
+    if(MSVC)
+        target_compile_options(CRdSWorkbench PRIVATE /utf-8)
+    endif()
+endif()
+
+# 导出一帧仿真数据和一条吸收谱为 CSV，离线核对算法（不需要 Qt）
+if(CRDS_BUILD_TESTS)
+    add_executable(crds_dump_example tools/dump_example.cpp)
+    target_link_libraries(crds_dump_example PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_dump_example PRIVATE /utf-8)
+    endif()
+endif()

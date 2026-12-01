@@ -45,3 +45,7 @@ if(MSVC)
 else()
     target_compile_options(CRdSHost PRIVATE -Wall -Wextra)
 endif()
+
+# CRDS 仿真闭环（方案 docs/design/003-sim-loop.md）：算法核心、工作台程序和核心测试
+enable_testing()
+add_subdirectory(crds)
