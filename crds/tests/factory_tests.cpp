@@ -1,12 +1,18 @@
 // 采集卡工厂测试（S2.3）：类型键互转、仿真卡创建、NI-DAQmx 按序列号选卡、驱动缺失、
-// 驱动函数表的共享所有权（工厂先销毁也不悬空）。用假驱动函数表，无需真卡和 NI 驱动。
+// 驱动函数表的共享所有权（工厂先销毁也不悬空）、引擎换卡时的 τ0 与录制保护。
+// 用假驱动函数表，无需真卡和 NI 驱动。
 #include "acq/DigitizerFactory.h"
 #include "acq/SimDigitizer.h"
+#include "acq/SimModel.h"
+#include "engine/CrdsEngine.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 
 using namespace crds;
 
@@ -264,6 +270,112 @@ void testApiOwnership()
     check(weak.expired(), "采集卡析构后函数表随之释放");
 }
 
+// 回归（PR #30 审查 P1）：仿真卡上的 τ0（仿真腔理论值）换到真卡后不能沿用，
+// 未标定时不计算吸收系数和浓度
+void testSwitchClearsTau0()
+{
+    std::printf("[换卡清除 τ0]\n");
+    SimParams sp;
+    sp.spikeProb = 0.0;
+    sp.concDriftAmp_ppm = 0.0;
+    sp.concWalk_ppm = 0.0;
+    const double simTau0 = tau0Seconds(sp) * 1e6;
+
+    CrdsEngine eng;
+    FitRow last;
+    int rows = 0;
+    CrdsEngine::Callbacks cb;
+    cb.row = [&](const FitRow &r) {
+        last = r;
+        ++rows;
+    };
+    eng.setCallbacks(cb);
+    check(eng.setDigitizer(std::make_unique<SimDigitizer>()), "设置仿真卡");
+    ProcParams pp;
+    pp.phys.tau0_us = simTau0;
+    eng.setParams(pp);
+    check(eng.stats().tau0_us > 0.0, "仿真卡上 τ0 生效");
+
+    AcqConfig cfg;
+    cfg.sampleRate = 10e6;
+    cfg.recordLength = 4000;
+    cfg.preTrigger = 200;
+    SimModel m(sp);
+    Record r;
+    m.generate(cfg, 0.0, sp.fixedWavenumber, r);
+    eng.processForTest(r, 1);
+    check(rows == 1 && last.alpha_cm != 0.0 && last.conc_ppm != 0.0, "换卡前：有 τ0 时计算吸收和浓度");
+
+    DigitizerFactory f;
+    f.setDaqmxApiForTest(makeFakeApi());
+    DigitizerChoice c;
+    c.kind = DigitizerKind::Daqmx;
+    std::string err;
+    std::unique_ptr<IDigitizer> ni = f.create(c, &err);
+    check(ni != nullptr, "创建 NI 卡");
+    check(eng.setDigitizer(std::move(ni), &err), "停止且未录制时可以换卡");
+    check(eng.stats().tau0_us == 0.0, "换卡后缓存的 τ0 清零");
+    check(eng.params().phys.tau0_us == 0.0, "换卡后参数里的 τ0 清零");
+
+    pp.phys.tau0_us = 0.0;  // 参数页未标定，重新下发
+    eng.setParams(pp);
+    check(eng.stats().tau0_us == 0.0, "下发未标定参数后旧 τ0 不会复活");
+
+    eng.processForTest(r, 1);
+    check(rows == 2 && last.alpha_cm == 0.0 && last.conc_ppm == 0.0 && last.reflectivity == 0.0,
+          "换卡后未标定：不计算吸收、浓度和反射率");
+
+    pp.phys.tau0_us = 40.0;  // 新卡上的真实标定值照常生效
+    eng.setParams(pp);
+    check(std::fabs(eng.stats().tau0_us - 40.0) < 1e-9, "新卡下发标定值后生效");
+}
+
+// 回归（PR #30 审查 P2）：录制中拒绝换卡，录制文件的 digitizer 元数据不会与实际数据来源不符
+void testSwitchRefusedWhileRecording()
+{
+    std::printf("[录制中拒绝换卡]\n");
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "crds_test_switch_rec";
+    std::error_code ec;
+    for (auto &e : fs::recursive_directory_iterator(root, ec))
+        fs::permissions(e.path(), fs::perms::owner_write, fs::perm_options::add, ec);
+    fs::remove_all(root, ec);
+
+    CrdsEngine eng;
+    auto sim = std::make_unique<SimDigitizer>();
+    IDigitizer *simRaw = sim.get();
+    check(eng.setDigitizer(std::move(sim)), "设置仿真卡");
+    ProcParams pp;
+    pp.phys.tau0_us = 33.0;
+    eng.setParams(pp);
+    std::string err;
+    check(eng.startRecording(root.string(), "switch", &err), "开始录制");
+    check(eng.recording(), "recording() 为真");
+
+    DigitizerFactory f;
+    f.setDaqmxApiForTest(makeFakeApi());
+    DigitizerChoice c;
+    c.kind = DigitizerKind::Daqmx;
+    err.clear();
+    std::unique_ptr<IDigitizer> ni = f.create(c, &err);
+    check(ni != nullptr, "创建 NI 卡");
+    err.clear();
+    check(!eng.setDigitizer(std::move(ni), &err), "录制中换卡被拒绝");
+    check(contains(err, "录制中不能更换采集卡"), "错误信息说明原因");
+    check(eng.digitizer() == simRaw, "被拒绝时保留原采集卡");
+    check(std::fabs(eng.stats().tau0_us - 33.0) < 1e-9, "被拒绝时 τ0 不变");
+
+    eng.stopRecording();
+    check(!eng.recording(), "停止录制");
+    ni = f.create(c, &err);
+    check(eng.setDigitizer(std::move(ni), &err), "停止录制后可以换卡");
+    check(eng.digitizer() != simRaw, "已换成新卡");
+
+    for (auto &e : fs::recursive_directory_iterator(root, ec))
+        fs::permissions(e.path(), fs::perms::owner_write, fs::perm_options::add, ec);
+    fs::remove_all(root, ec);
+}
+
 } // namespace
 
 int main()
@@ -274,6 +386,8 @@ int main()
     testDaqmxBySerial();
     testDriverMissing();
     testApiOwnership();
+    testSwitchClearsTau0();
+    testSwitchRefusedWhileRecording();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
