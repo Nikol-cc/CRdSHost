@@ -44,6 +44,7 @@ enum class Baseline { None, Constant, Linear };
 struct VoigtFitOptions {
     int maxIterations = 100;
     double tolerance = 1e-10;     // 相对残差平方和变化
+    double optimalityTolerance = 1e-3; // 收敛判据：在结束点做一步 Gauss–Newton，预测残差平方和还能下降的比例上限
     Baseline baseline = Baseline::Linear;
     bool fixGammaD = false;       // 多普勒宽度由温度和分子质量算出时固定
     double gammaD = 0.0;          // fixGammaD 时使用；否则 > 0 作为初值，≤ 0 自动估计
@@ -67,6 +68,7 @@ struct VoigtFitResult {
     double r2 = 0.0;
     double rss = 0.0;
     double sigma = 0.0;       // 残差标准差
+    double optimality = 0.0;  // 结束点的收敛度量：Gauss–Newton 预测残差平方和还能下降的比例（极小值处为 0）
     int iterations = 0;
     int points = 0;
     std::vector<double> model;
@@ -75,6 +77,8 @@ struct VoigtFitResult {
 };
 
 // nu 必须严格单调（递增或递减均可）且全部有限；y 中非有限值视为输入错误
+// 只有结束点确实是极小值（optimality ≤ optimalityTolerance）才算收敛；残差不再下降但线性模型
+// 预测仍可明显下降（阻尼过大、约束或初值很差造成的停滞）时返回 ok = false，不给出“成功”的错误结果
 VoigtFitResult fitVoigt(const double *nu, const double *y, int n,
                         const VoigtFitOptions &opt = VoigtFitOptions());
 

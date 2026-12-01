@@ -113,6 +113,8 @@ double voigtK(double x, double y)
         return std::numeric_limits<double>::quiet_NaN();
     if (y < 0.0)
         y = 0.0;
+    // K(x, y) 关于 x 偶对称：统一用 |x| 计算，结果严格对称，不依赖各平台复数运算的舍入
+    x = std::fabs(x);
     using C = std::complex<double>;
     const C t(y, -x);
     const double s = std::fabs(x) + y;
@@ -316,13 +318,23 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
     }
 
     // ---- Levenberg–Marquardt ----
-    double rss = rssOf(f, p, nu, y, n);
-    double lambda = 1e-3;
-    int it = 0;
-    bool converged = false;
-    for (; it < opt.maxIterations; ++it) {
-        double JTJ[kMaxParams][kMaxParams] = {};
-        double JTr[kMaxParams] = {};
+    // 数据离差平方和：残差已到舍入误差量级（无噪声数据完全拟合）时收敛度量没有意义
+    double tss = 0.0;
+    {
+        double mean = 0.0;
+        for (int i = 0; i < n; ++i)
+            mean += y[i];
+        mean /= n;
+        for (int i = 0; i < n; ++i)
+            tss += (y[i] - mean) * (y[i] - mean);
+    }
+    // 在 p 处累加 JᵀJ、Jᵀr
+    auto buildNormal = [&](double JTJ[kMaxParams][kMaxParams], double JTr[kMaxParams]) {
+        for (int a = 0; a < m; ++a) {
+            JTr[a] = 0.0;
+            for (int b = 0; b < m; ++b)
+                JTJ[a][b] = 0.0;
+        }
         for (int i = 0; i < n; ++i) {
             double j[kMaxParams];
             jacobianRow(f, p, nu[i], j);
@@ -336,6 +348,49 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
         for (int a = 0; a < m; ++a)
             for (int b = 0; b < a; ++b)
                 JTJ[a][b] = JTJ[b][a];
+    };
+    // 收敛度量：在当前点做一步完整的 Gauss–Newton，线性模型预测还能让残差平方和下降的比例
+    // Jᵀr·(JᵀJ)⁻¹Jᵀr / rss；真正的极小值处为 0，阻尼过大或约束造成的停滞处仍然很大。
+    // γL 贴在下界 0 且梯度指向负方向时，该约束是起作用的，不参与计算
+    auto optimalityOf = [&](const double JTJ[kMaxParams][kMaxParams], const double JTr[kMaxParams], double rssNow) {
+        if (!(rssNow > 1e-24 * tss))
+            return 0.0;
+        int sub[kMaxParams];
+        int k = 0;
+        for (int a = 0; a < m; ++a) {
+            if (idx[a] == kGL && p[kGL] <= 0.0 && JTr[a] <= 0.0)
+                continue;
+            sub[k++] = a;
+        }
+        double M[kMaxParams][kMaxParams], g[kMaxParams], d[kMaxParams] = {};
+        for (int r = 0; r < k; ++r) {
+            for (int c = 0; c < k; ++c)
+                M[r][c] = JTJ[sub[r]][sub[c]];
+            g[r] = JTr[sub[r]];
+        }
+        if (!solve(M, g, k, d))
+            return std::numeric_limits<double>::infinity();
+        double pred = 0.0;
+        for (int r = 0; r < k; ++r)
+            pred += JTr[sub[r]] * d[r];
+        return std::max(0.0, pred) / rssNow;
+    };
+
+    double rss = rssOf(f, p, nu, y, n);
+    double lambda = 1e-3;
+    int it = 0;
+    bool converged = false;
+    bool smallChange = false;  // 上一步残差相对变化已小于 tolerance
+    bool stalled = false;      // 任何阻尼下都无法再降低残差
+    for (; it < opt.maxIterations; ++it) {
+        double JTJ[kMaxParams][kMaxParams];
+        double JTr[kMaxParams];
+        buildNormal(JTJ, JTr);
+        // 残差变化小只说明步长小（可能是阻尼过大），还要 Gauss–Newton 预测的可下降比例足够小才算收敛
+        if (smallChange && optimalityOf(JTJ, JTr, rss) <= opt.optimalityTolerance) {
+            converged = true;
+            break;
+        }
 
         bool improved = false;
         double newRss = rss;
@@ -355,7 +410,11 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
             std::copy(p, p + kMaxParams, cand);
             for (int a = 0; a < m; ++a)
                 cand[idx[a]] += d[a];
-            // 约束：γD > 0（越界则拒绝本步），γL ≥ 0（投影到 0）
+            // 约束 γD > 0：一步最多把 γD 缩小到原来的 1/10（只截断这一个分量）。
+            // 不能直接拒绝越界的步：那样只会不断加大阻尼，步长趋于 0 后被误判为收敛
+            if (freeP[kGD] && cand[kGD] < 0.1 * p[kGD])
+                cand[kGD] = 0.1 * p[kGD];
+            // 约束：γL ≥ 0（投影到 0）
             if (freeP[kGL] && cand[kGL] < 0.0)
                 cand[kGL] = 0.0;
             bool bad = !(cand[kGD] > 0.0);
@@ -375,16 +434,21 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
             lambda *= 10.0;
         }
         if (!improved) {
-            converged = true;  // 任何方向都无法再降低残差：已在极小值
+            stalled = true;  // 是否真在极小值，下面按收敛度量判断
             break;
         }
         const double rel = (rss - newRss) / std::max(rss, std::numeric_limits<double>::min());
         rss = newRss;
-        if (rel < opt.tolerance) {
-            converged = true;
-            break;
-        }
+        smallChange = rel < opt.tolerance;
     }
+
+    // 结束点的收敛度量；停滞或最后一步变化已很小时，预测可下降比例足够小才算收敛
+    double JTJ[kMaxParams][kMaxParams];
+    double JTr[kMaxParams];
+    buildNormal(JTJ, JTr);
+    res.optimality = optimalityOf(JTJ, JTr, rss);
+    if (!converged && (stalled || smallChange))
+        converged = res.optimality <= opt.optimalityTolerance;
 
     res.area = p[kA];
     res.center = p[kNu0];
@@ -399,25 +463,10 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
     res.peak = p[kA] * profile(p[kNu0], p[kNu0], p[kGD], p[kGL]);
     res.sigma = std::sqrt(rss / std::max(1, n - m));
 
-    double mean = 0.0;
-    for (int i = 0; i < n; ++i)
-        mean += y[i];
-    mean /= n;
-    double tss = 0.0;
-    for (int i = 0; i < n; ++i)
-        tss += (y[i] - mean) * (y[i] - mean);
     res.r2 = tss > 0.0 ? 1.0 - rss / tss : 0.0;
 
-    // 标准误：σ²·(JᵀJ)⁻¹ 的对角元
+    // 标准误：σ²·(JᵀJ)⁻¹ 的对角元（JᵀJ 为结束点的值）
     {
-        double JTJ[kMaxParams][kMaxParams] = {};
-        for (int i = 0; i < n; ++i) {
-            double j[kMaxParams];
-            jacobianRow(f, p, nu[i], j);
-            for (int a = 0; a < m; ++a)
-                for (int b = 0; b < m; ++b)
-                    JTJ[a][b] += j[idx[a]] * j[idx[b]];
-        }
         auto stdErrOf = [&](int param) {
             int a = -1;
             for (int k = 0; k < m; ++k)
@@ -453,6 +502,8 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
         finite = finite && std::isfinite(p[k]);
     if (!finite) {
         res.why = "拟合不收敛";
+    } else if (!converged && stalled) {
+        res.why = "拟合停滞（残差无法继续下降，但未到极小值）";
     } else if (!converged) {
         res.why = "拟合未收敛（达到迭代上限）";
     } else if (!(p[kA] > 0.0)) {
