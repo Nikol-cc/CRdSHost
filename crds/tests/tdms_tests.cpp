@@ -526,6 +526,57 @@ void testCorrupt()
     std::filesystem::remove(path, ec);
 }
 
+void testPropertyOrderVsChannelOrder()
+{
+    std::printf("[属性设置顺序不影响通道数据顺序]\n");
+    const std::string path = tmpPath("crds_tdms_order.tdms");
+    {
+        Writer w;
+        std::string err;
+        w.open(path, &err);
+        // 先给后面的通道设属性，再按 a、b 顺序写数据（Codex #33 复现场景）
+        w.setChannelProperty("g", "b", "unit", std::string("V"));
+        std::vector<double> va = {1, 2};
+        std::vector<double> vb = {10, 20};
+        check(w.writeSegment({{"g", "a", DataType::Double, va.data(), va.size()},
+                              {"g", "b", DataType::Double, vb.data(), vb.size()}},
+                             &err),
+              "写 a、b");
+        // 跨组：先给组 h 的通道设属性，再按 g/c、h/x 顺序写，且类型不同
+        w.setChannelProperty("h", "x", "note", std::string("late"));
+        w.setGroupProperty("h", "kind", std::string("aux"));
+        std::vector<double> vc = {100, 200, 300};
+        std::vector<int16_t> vx = {-1, -2};
+        check(w.writeSegment({{"g", "c", DataType::Double, vc.data(), vc.size()},
+                              {"h", "x", DataType::I16, vx.data(), vx.size()}},
+                             &err),
+              "写 g/c、h/x");
+        // 再写一段与上一段相同的索引（省略元数据），顺序也必须保持
+        check(w.writeSegment({{"g", "c", DataType::Double, vc.data(), vc.size()},
+                              {"h", "x", DataType::I16, vx.data(), vx.size()}},
+                             &err),
+              "重复写 g/c、h/x");
+    }
+    File f;
+    std::string err;
+    check(readFile(path, &f, &err), "读回");
+    const Channel *a = f.channel("g", "a");
+    const Channel *b = f.channel("g", "b");
+    const Channel *c = f.channel("g", "c");
+    const Channel *x = f.channel("h", "x");
+    check(a && a->data == std::vector<double>({1, 2}), "a 读到 1 2");
+    check(b && b->data == std::vector<double>({10, 20}), "b 读到 10 20");
+    check(c && c->data == std::vector<double>({100, 200, 300, 100, 200, 300}), "g/c 两段数据正确");
+    check(x && x->data == std::vector<double>({-1, -2, -1, -2}), "h/x 两段数据正确");
+    std::string s;
+    check(b && getProp(b->props, "unit", &s) && s == "V", "b 的属性仍在");
+    check(x && getProp(x->props, "note", &s) && s == "late", "h/x 的属性仍在");
+    const Group *h = f.group("h");
+    check(h && getProp(h->props, "kind", &s) && s == "aux", "组 h 的属性仍在");
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 void testWriterErrors()
 {
     std::printf("[写入器参数检查]\n");
@@ -557,6 +608,7 @@ int main()
     testGoldenBytes();
     testRoundTrip();
     testPropertiesOnlyThenRaw();
+    testPropertyOrderVsChannelOrder();
     testWaveformAndEscaping();
     testTimestamp();
     testReaderInterleaved();

@@ -105,6 +105,15 @@ AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
 
 如果正式协议的数据不是"一帧多通道浮点"，比如不同命令带不同数据项，可以在协议层把各数据项映射到固定通道号，界面不用改。
 
+## TDMS 文件读写（crds 核心库）
+
+`crds/src/engine/Tdms.{h,cpp}`（命名空间 `crds::tdms`）按 NI 公开的 TDMS 文件格式自写了写入器 `tdms::Writer` 和读取器 `tdms::readFile`，纯 C++17，不依赖 Qt 和 NI 库，用于按规格要求把原始波形存成 TDMS。
+
+- 写入：按段追加，每段写完立即刷盘；支持文件 / 组 / 通道属性、LabVIEW 波形属性（`wf_start_time` 等）、int8–uint64 / float / double 通道
+- 读取：数值通道统一读成 `double`；截断文件读出完整部分；坏文件返回错误不崩溃
+- **当前只是核心库能力，还没接入引擎录制和界面**（S2.4b 接入），工作台的录制仍只写 TXT
+- 格式说明、属性约定、限制和与 npTDMS / LabVIEW 的互通验证方法见 [`docs/tdms.md`](docs/tdms.md)；测试为 ctest 里的 `crds_tdms_tests`
+
 ## 后续可以加的
 
 - 通道名称/单位/缩放系数的配置文件（随协议一起定）
