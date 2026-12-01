@@ -47,6 +47,8 @@ DeviceLink::DeviceLink(IProtocol *protocol, QObject *parent)
 void DeviceLink::openLink(int mode, const QString &host, quint16 remotePort, quint16 localPort)
 {
     cleanup();
+    ++m_openAttempt;
+    m_wantOpen = false;
     m_mode = mode;
     m_host = host.trimmed();
     m_remotePort = remotePort;
@@ -80,6 +82,7 @@ void DeviceLink::openLink(int mode, const QString &host, quint16 remotePort, qui
     if (m_udpPeer.isNull()) {
         log(LogLevel::Error, QString::fromUtf8("UDP 模式下设备地址必须是 IP: \"%1\"").arg(m_host));
         setState(false, QString::fromUtf8("地址无效"));
+        emit linkClosed(m_openAttempt, QString::fromUtf8("地址无效"));
         return;
     }
     m_udp = new QUdpSocket(this);
@@ -87,6 +90,7 @@ void DeviceLink::openLink(int mode, const QString &host, quint16 remotePort, qui
         log(LogLevel::Error, QString::fromUtf8("UDP 绑定本地端口 %1 失败: %2").arg(localPort).arg(m_udp->errorString()));
         cleanup();
         setState(false, QString::fromUtf8("UDP 绑定失败"));
+        emit linkClosed(m_openAttempt, QString::fromUtf8("UDP 绑定失败"));
         return;
     }
     m_wantOpen = true;

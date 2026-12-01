@@ -34,6 +34,9 @@ public slots:
 
 signals:
     void connectionChanged(bool connected, const QString &description);
+    // 打开失败且不会再重试（UDP 地址无效、绑定失败）。TCP 自动重连期间不发。
+    // attempt 是第几次 openLink（从 1 开始），调用方据此忽略过期的通知。
+    void linkClosed(quint64 attempt, const QString &reason);
     void rawData(const QByteArray &data, bool incoming);
     void rxBytes(qint64 n);
     void localLog(const LogEntry &entry);
@@ -68,6 +71,7 @@ private:
     quint16 m_localPort = 0;
     bool m_wantOpen = false;
     bool m_connected = false;
+    quint64 m_openAttempt = 0;   // openLink 调用次数
     QString m_lastError;
     std::atomic_bool m_rawEcho{true};
 };

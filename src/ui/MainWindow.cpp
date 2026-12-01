@@ -86,6 +86,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_linkThread, &QThread::finished, m_link, &QObject::deleteLater);
 
     connect(m_link, &DeviceLink::connectionChanged, this, &MainWindow::onConnectionChanged);
+    connect(m_link, &DeviceLink::linkClosed, this, &MainWindow::onLinkClosed);
     connect(m_link, &DeviceLink::rawData, this, &MainWindow::onRawData);
     connect(m_link, &DeviceLink::rxBytes, this, &MainWindow::onRxBytes);
     connect(m_link, &DeviceLink::localLog, this, &MainWindow::onLogEntry);
@@ -439,6 +440,7 @@ void MainWindow::onConnectClicked()
     QMetaObject::invokeMethod(link, [link, mode, host, port, localPort] {
         link->openLink(mode, host, port, localPort);
     }, Qt::QueuedConnection);
+    ++m_openAttempt;   // 队列调用保持顺序，第 N 次投递对应 DeviceLink 的第 N 次 openLink
     m_linkOpen = true;
     m_connectBtn->setText(QString::fromUtf8("断开"));
     setInputsEnabled(false);
@@ -450,6 +452,18 @@ void MainWindow::onConnectionChanged(bool connected, const QString &desc)
     m_connected = connected;
     m_statusConn->setText(desc);
     m_statusConn->setStyleSheet(connected ? QStringLiteral("color: #2a9d3a;") : QString());
+}
+
+void MainWindow::onLinkClosed(quint64 attempt, const QString &reason)
+{
+    // 只处理当前这次打开的失败通知：用户快速断开再连接时，上一次的失败不能把新连接的按钮恢复
+    if (!m_linkOpen || attempt != m_openAttempt)
+        return;
+    m_linkOpen = false;
+    m_connectBtn->setText(QString::fromUtf8("连接"));
+    setInputsEnabled(true);
+    m_statusConn->setText(QString::fromUtf8("未连接（%1）").arg(reason));
+    m_statusConn->setStyleSheet(QStringLiteral("color: #c0392b;"));
 }
 
 // ============================ 数据 ============================
