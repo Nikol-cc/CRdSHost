@@ -17,6 +17,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QVBoxLayout>
@@ -123,7 +124,16 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     dbl(f, "phys.d", u("样品厚度"), 0.0, 1000.0, pp.phys.sampleThickness_m * 1e3, 3, u(" mm"));
     sciEdit(f, "phys.resp", u("探测器响应 (V/W)"), pp.phys.detectorResponse_V_per_W);
     sciEdit(f, "phys.frontT", u("前腔镜透射率"), pp.phys.frontMirrorT);
-    dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
+    m_tau0 = dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
+    m_tau0->setToolTip(u("空腔标定值只用于标定时的那张采集卡（按类型和序列号区分），换到其他采集卡时自动清零"));
+    // τ0 是在哪张采集卡上标定的（crds::calibrationKey）：不显示，随参数存进 QSettings 和模板
+    m_tau0Key = new QLineEdit(this);
+    m_tau0Key->hide();
+    m_fields.insert(QStringLiteral("phys.tau0Key"), m_tau0Key);
+    // 手动修改 τ0：视为参数页当前所选采集卡的标定值。程序回填和加载设置 / 模板时屏蔽信号，不走这里
+    connect(m_tau0, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+        m_tau0Key->setText(v > 0.0 ? QString::fromStdString(crds::calibrationKey(digitizerChoice())) : QString());
+    });
     sciEdit(f, "phys.kPeak", u("峰值吸收系数 (cm⁻¹/ppm)"), pp.phys.kPeak);
     integer(f, "phys.groups", u("重复测量组数"), 1, 100000, pp.phys.repeatGroups);
 
@@ -370,11 +380,19 @@ QString ParamPage::sampleId() const
     return m_sample->text();
 }
 
-void ParamPage::setTau0us(double tau0_us)
+void ParamPage::setTau0us(double tau0_us, const QString &calibrationKey)
 {
-    if (auto *w = qobject_cast<QDoubleSpinBox *>(m_fields.value(QStringLiteral("phys.tau0"))))
-        w->setValue(tau0_us);
+    {
+        const QSignalBlocker block(m_tau0);  // 程序回填，不当作手动输入
+        m_tau0->setValue(tau0_us);
+    }
+    m_tau0Key->setText(tau0_us > 0.0 ? calibrationKey : QString());
     saveSettings();
+}
+
+QString ParamPage::tau0CalibrationKey() const
+{
+    return m_tau0Key->text();
 }
 
 QJsonObject ParamPage::toJson() const
@@ -400,6 +418,8 @@ QJsonObject ParamPage::toJson() const
 
 void ParamPage::fromJson(const QJsonObject &o)
 {
+    // 加载的 τ0 与它的采集卡标识一起恢复，不当作手动输入
+    const QSignalBlocker blockTau0(m_tau0);
     for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
         QWidget *w = m_fields.value(it.key());
         if (!w)
@@ -417,6 +437,9 @@ void ParamPage::fromJson(const QJsonObject &o)
         } else if (auto *x5 = qobject_cast<QLineEdit *>(w))
             x5->setText(it.value().toString(x5->text()));
     }
+    // 旧版本的设置或模板只有 τ0、没有标识：来源不明，切到真卡时会被清零
+    if (o.contains(QStringLiteral("phys.tau0")) && !o.contains(QStringLiteral("phys.tau0Key")))
+        m_tau0Key->clear();
 }
 
 void ParamPage::saveSettings() const

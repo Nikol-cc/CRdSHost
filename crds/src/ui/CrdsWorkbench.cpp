@@ -115,6 +115,10 @@ void CrdsWorkbench::applyParams()
                                              : u("仿真卡：τ0 取仿真腔理论值 %1 µs（不写入参数页，可点“空腔标定”实测）"))
                              .arg(p.phys.tau0_us, 0, 'f', 3));
         }
+    } else if (!crds::tau0AppliesTo(p.phys.tau0_us, m_params->tau0CalibrationKey().toStdString(),
+                                    crds::calibrationKey(m_engine->digitizerChoice()))) {
+        // 真卡：参数页的 τ0 不是在当前采集卡上标定的（例如另一张 NI 卡的值），不下发（PR #30 审查 P2）
+        p.phys.tau0_us = 0.0;
     }
     m_engine->engine().setParams(p);
     if (m_engine->running())
@@ -141,17 +145,26 @@ bool CrdsWorkbench::ensureDigitizer()
     m_simTau0us = 0.0;
     m_loggedSimTau0us = 0.0;
     if (!m_engine->simDigitizer()) {
-        // 旧版本会把仿真腔理论值自动写进参数页并保存，真卡不能把它当成标定值（PR #30 审查 P1）
+        // 参数页的 τ0 只用于标定它的那张采集卡：另一张 NI 卡的标定值、仿真卡上的值、
+        // 旧版本保存的来源不明的值（可能是仿真理论值）都清零（PR #30 审查 P1 / P2）
         const double tau0 = m_params->procParams().phys.tau0_us;
-        const double simTheory = crds::tau0Seconds(m_params->simParams()) * 1e6;
-        if (tau0 > 0.0 && std::fabs(tau0 - simTheory) < 0.0005 + 1e-9) {
-            m_params->setTau0us(0.0);
-            appendLog(2, u("参数页 τ0 = %1 µs 与仿真腔理论值相同，视为仿真时自动填入的值，已清零").arg(tau0, 0, 'f', 3));
+        const QString savedKey = m_params->tau0CalibrationKey();
+        const std::string curKey = crds::calibrationKey(m_engine->digitizerChoice());
+        if (tau0 > 0.0 && !crds::tau0AppliesTo(tau0, savedKey.toStdString(), curKey)) {
+            m_params->setTau0us(0.0, QString());
+            if (savedKey.isEmpty())
+                appendLog(2, u("参数页 τ0 = %1 µs 没有记录是在哪张采集卡上标定的（旧版本保存，可能是仿真理论值），"
+                               "不能用于当前采集卡，已清零")
+                                 .arg(tau0, 0, 'f', 3));
+            else
+                appendLog(2, u("参数页 τ0 = %1 µs 是在另一张采集卡（%2）上标定的，不能用于当前采集卡（%3），已清零")
+                                 .arg(tau0, 0, 'f', 3)
+                                 .arg(savedKey, QString::fromStdString(curKey)));
         }
         if (m_params->procParams().phys.tau0_us <= 0.0)
             appendLog(2, u("当前采集卡尚未做空腔标定（τ0 = 0）：吸收系数、损耗和浓度不计算。请在空腔状态下开始采集后点“空腔标定”"));
     }
-    applyParams();  // 换成仿真卡时要重新下发仿真参数；换成真卡时下发参数页的 τ0
+    applyParams();  // 换成仿真卡时要重新下发仿真参数；换成真卡时下发属于这张卡的 τ0
     return true;
 }
 
@@ -318,8 +331,11 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
             QMessageBox::information(this, u("空腔标定完成"),
                                      u("τ0 = %1 µs（仿真卡，仅本次运行使用，不写入参数页）").arg(tau0, 0, 'f', 4));
         } else {
-            m_params->setTau0us(tau0);
-            QMessageBox::information(this, u("空腔标定完成"), u("τ0 = %1 µs，已写入参数页").arg(tau0, 0, 'f', 4));
+            // 记下标定所用的采集卡，换到别的卡时不会沿用（PR #30 审查 P2）
+            const QString key = QString::fromStdString(crds::calibrationKey(m_engine->digitizerChoice()));
+            m_params->setTau0us(tau0, key);
+            QMessageBox::information(this, u("空腔标定完成"),
+                                     u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）").arg(tau0, 0, 'f', 4).arg(key));
         }
         updateButtons();
     }

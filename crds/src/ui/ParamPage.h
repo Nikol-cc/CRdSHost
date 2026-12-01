@@ -29,7 +29,10 @@ public:
     QString dataRoot() const;
     QString sampleId() const;
 
-    void setTau0us(double tau0_us);  // 空腔标定后回填
+    // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKey）；τ0 = 0 时标识清空
+    void setTau0us(double tau0_us, const QString &calibrationKey);
+    // 参数页 τ0 是在哪张采集卡上标定的；空 = 来源不明（旧版本保存）
+    QString tau0CalibrationKey() const;
 
     QJsonObject toJson() const;
     void fromJson(const QJsonObject &o);
@@ -62,6 +65,8 @@ private:
     QLineEdit *m_devSerial = nullptr;
     QCheckBox *m_devTtlWave = nullptr;
     QComboBox *m_edge = nullptr;
+    QDoubleSpinBox *m_tau0 = nullptr;
+    QLineEdit *m_tau0Key = nullptr;  // 隐藏：τ0 所属采集卡的标识，随参数保存
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;
 };
