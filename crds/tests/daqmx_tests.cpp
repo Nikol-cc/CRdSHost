@@ -9,8 +9,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -42,6 +44,18 @@ void run(const char *name, const std::function<void()> &f)
     std::printf("[%s] %s\n", g_failed == before ? " OK " : "FAIL", name);
 }
 
+// 轮询等待条件成立（最长 5 s）；避免依赖固定 sleep，Windows 计时粒度约 15 ms
+bool waitFor(const std::function<bool()> &cond, int ms = 5000)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!cond()) {
+        if (std::chrono::steady_clock::now() > end)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
 // ---------------- 假驱动 ----------------
 struct Fake {
     std::mutex mu;
@@ -65,6 +79,9 @@ struct Fake {
     int lostAfterReads = -1;  // >=0：读到第 n 次后报掉线
     std::atomic<int> reads{0};
     double rateQuantum = 0;   // >0：实际采样率按 20 MHz / 整数 量化（模拟驱动就近取值）
+    int chunk = 0;            // >0：每次最多返回 chunk 点并报超时（模拟记录采集时间长于读超时）
+    int pos = 0;              // 当前记录已送出的点数（部分读取时续上波形）
+    int requestedMax = 0;     // 驱动收到过的最大请求点数
 };
 Fake *g = nullptr;
 dq::int32 g_lastError = 0;
@@ -93,6 +110,7 @@ dq::int32 fCfgSampClkTiming(dq::TaskHandle, const char *, dq::float64 rate, dq::
         return -1;
     g->reqRate = rate;
     g->samps = n;
+    g->pos = 0;
     if (g->rateQuantum > 0) {
         const double div = std::round(g->rateQuantum / rate);
         g->actualRate = g->rateQuantum / std::max(1.0, div);
@@ -109,11 +127,14 @@ dq::int32 fCfgDigEdgeStartTrig(dq::TaskHandle, const char *src, dq::int32 edge)
 }
 dq::int32 fSetRetrig(dq::TaskHandle, dq::bool32 v) { g->retrig = v != 0; return 0; }
 dq::int32 fGetSampClkRate(dq::TaskHandle, dq::float64 *v) { *v = g->actualRate; return 0; }
-dq::int32 fRead(dq::TaskHandle, dq::int32 n, dq::float64 timeout, dq::bool32, dq::float64 *buf, dq::uInt32 size,
-                dq::int32 *got, dq::bool32 *)
+dq::int32 fRead(dq::TaskHandle, dq::int32 n, dq::float64 timeout, dq::bool32 fill, dq::float64 *buf,
+                dq::uInt32 size, dq::int32 *got, dq::bool32 *)
 {
     const int k = g->reads.fetch_add(1);
     *got = 0;
+    g->requestedMax = std::max(g->requestedMax, static_cast<int>(n));
+    if (fill != dq::Val_GroupByScanNumber)
+        return -1;  // 实现约定按扫描交错读取
     if (g->lostAfterReads >= 0 && k >= g->lostAfterReads)
         return g_lastError = dq::Err_DeviceNotAvailable;
     if (g->mode == Fake::Lost)
@@ -123,14 +144,25 @@ dq::int32 fRead(dq::TaskHandle, dq::int32 n, dq::float64 timeout, dq::bool32, dq
         return g_lastError = dq::Err_SamplesNotYetAvailable;
     }
     const int nch = static_cast<int>(size) / n;
+    const int recLen = static_cast<int>(g->samps);
     const double dt = 1.0 / g->actualRate;
-    for (int i = 0; i < n; ++i) {
-        buf[i] = g->mode == Fake::Flat ? 0.0 : g->amp * std::exp(-i * dt / g->tau) + g->base;
+    int m = n;
+    if (g->chunk > 0)
+        m = std::min(m, g->chunk);
+    m = std::min(m, recLen - g->pos);  // 一次读取不会越过本条记录
+    for (int i = 0; i < m; ++i) {
+        const int j = g->pos + i;
+        buf[i * nch] = g->mode == Fake::Flat ? 0.0 : g->amp * std::exp(-j * dt / g->tau) + g->base;
         if (nch > 1)
-            buf[n + i] = i < 20 ? 3.3 : 0.0;  // TTL 波形
+            buf[i * nch + 1] = j < 20 ? 3.3 : 0.0;  // TTL 波形
     }
-    *got = n;
-    std::this_thread::sleep_for(std::chrono::microseconds(500));  // 模拟触发间隔
+    g->pos += m;
+    if (g->pos >= recLen)
+        g->pos = 0;
+    *got = m;
+    std::this_thread::yield();
+    if (m < n)
+        return g_lastError = dq::Err_SamplesNotYetAvailable;  // 部分读取：超时但已消耗样本
     return 0;
 }
 dq::int32 fErrInfo(char *buf, dq::uInt32 size)
@@ -249,6 +281,86 @@ int main()
         }
     });
 
+    run("序列号：0x 只按十六进制；无前缀同时匹配两张卡时报歧义", [&] {
+        Fake f;
+        g = &f;
+        f.serial1 = 16;  // 0x10
+        f.serial2 = 10;  // 0xA
+        {
+            DaqmxDigitizer d(&api);
+            std::string err;
+            CHECK(d.open("0x10", &err) && d.deviceName() == "Dev1", "0x10 应选 Dev1：%s", err.c_str());
+        }
+        {
+            DaqmxDigitizer d(&api);
+            std::string err;
+            CHECK(d.open("0xa", &err) && d.deviceName() == "Dev2", "0xa 应选 Dev2：%s", err.c_str());
+        }
+        {
+            DaqmxDigitizer d(&api);
+            std::string err;
+            CHECK(!d.open("10", &err), "10 同时匹配 0x10 与十进制 10，应报歧义");
+            CHECK(err.find("歧义") != std::string::npos, "err=%s", err.c_str());
+        }
+        {
+            DaqmxDigitizer d(&api);
+            std::string err;
+            CHECK(d.open("16", &err) && d.deviceName() == "Dev1", "16 只匹配十进制 Dev1：%s", err.c_str());
+        }
+        {
+            DaqmxDigitizer d(&api);
+            std::string err;
+            CHECK(!d.open("0x16", &err), "0x16 不存在，不能回退到十进制");
+        }
+    });
+
+    run("部分读取：超时带回的样本累计成整条记录，不丢、不拼接、不误报触发丢失", [&] {
+        Fake f;
+        g = &f;
+        f.chunk = 150;  // 400 点的记录分 3 次读到，前两次报超时
+        DaqmxOptions o;
+        o.acquireTtl = true;
+        o.readTimeoutS = 0.05;
+        o.triggerLostAfterTimeouts = 1;
+        DaqmxDigitizer d(&api, o);
+        std::string err;
+        AcqConfig c = cfg6363();
+        c.sampleRate = 0.5e6;
+        CHECK(d.open("", &err) && d.configure(c, &err), "%s", err.c_str());
+        std::mutex mu;
+        std::vector<Record> recs;
+        std::vector<FaultCode> faults;
+        d.setCallbacks([&](Record &&r) {
+            std::lock_guard<std::mutex> lk(mu);
+            recs.push_back(std::move(r));
+        }, [&](FaultCode fc, const std::string &) {
+            std::lock_guard<std::mutex> lk(mu);
+            faults.push_back(fc);
+        });
+        CHECK(d.start(), "start");
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return recs.size() >= 5; });
+        d.stop();
+        std::lock_guard<std::mutex> lk(mu);
+        CHECK(recs.size() >= 5, "records=%zu", recs.size());
+        CHECK(faults.empty(), "不应报故障，faults=%zu", faults.size());
+        CHECK(f.requestedMax <= 400, "请求点数不应超过一条记录：%d", f.requestedMax);
+        bool shapeOk = true;
+        const double dt = 1.0 / 0.5e6;
+        for (const Record &r : recs) {
+            if (r.signal.size() != 400 || r.ttl.size() != 400) {
+                shapeOk = false;
+                break;
+            }
+            for (int i = 0; i < 400; ++i) {
+                const double want = f.amp * std::exp(-i * dt / f.tau) + f.base;
+                if (std::fabs(r.signal[static_cast<size_t>(i)] - want) > 1e-5 ||
+                    (r.ttl[static_cast<size_t>(i)] > 1.0f) != (i < 20))
+                    shapeOk = false;
+            }
+        }
+        CHECK(shapeOk, "每条记录都应是从触发沿开始的完整衰荡");
+    });
+
     run("配置：通道、触发源与边沿、可重触发、有限点数、采样率上限", [&] {
         Fake f;
         g = &f;
@@ -300,7 +412,7 @@ int main()
                 recs.push_back(std::move(r));
         }, nullptr);
         CHECK(d.start(), "start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return !recs.empty(); });
         d.stop();
         CHECK(!recs.empty() && std::fabs(recs[0].dt - 11.0 / 20e6) < 1e-15, "dt=%g", recs.empty() ? 0 : recs[0].dt);
     });
@@ -318,7 +430,7 @@ int main()
             recs.push_back(std::move(r));
         }, nullptr);
         CHECK(d.start() && d.running(), "start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return recs.size() >= 20; });
         d.stop();
         CHECK(!d.running(), "stop 后不在运行");
         std::lock_guard<std::mutex> lk(mu);
@@ -349,7 +461,7 @@ int main()
             recs.push_back(std::move(r));
         }, nullptr);
         CHECK(d.start(), "start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return !recs.empty(); });
         d.stop();
         std::lock_guard<std::mutex> lk(mu);
         CHECK(!recs.empty() && recs[0].ttl.size() == 400, "ttl size");
@@ -374,7 +486,8 @@ int main()
             faults.push_back(c);
         });
         CHECK(d.start(), "start");
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return !faults.empty(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // 再等一会，确认不重复报
         CHECK(d.running(), "触发丢失时继续等待");
         d.stop();
         std::lock_guard<std::mutex> lk(mu);
@@ -396,8 +509,7 @@ int main()
             faults.emplace_back(c, m);
         });
         CHECK(d.start(), "start");
-        for (int i = 0; i < 100 && d.running(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        waitFor([&] { return !d.running(); });
         CHECK(!d.running(), "掉线后采集线程应退出");
         d.stop();
         std::lock_guard<std::mutex> lk(mu);
@@ -471,7 +583,7 @@ int main()
         AcqConfig c = cfg6363();
         c.averages = 4;
         CHECK(eng.start(c, &err), "start：%s", err.c_str());
-        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        waitFor([&] { std::lock_guard<std::mutex> lk(mu); return taus.size() >= 10; }, 10000);
         eng.stop();
         std::lock_guard<std::mutex> lk(mu);
         CHECK(taus.size() >= 10, "有效拟合=%zu", taus.size());
