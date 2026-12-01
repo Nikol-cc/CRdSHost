@@ -15,6 +15,17 @@ cmake --build build --config Release
 
 也可以直接用 Qt Creator 打开 `CMakeLists.txt`。Windows 下发布时用 `windeployqt CRdSHost.exe` 拷贝依赖。
 
+### 单元测试
+
+`core/`、`protocol/` 编成静态库 `host_core`（只依赖 QtCore），`link/` 编成 `host_link`（依赖 QtNetwork），主程序链接它们。`tests/` 下是基于 Qt Test 的单元测试（需要 Qt 的 Test 模块，Qt 安装默认自带），和 `crds/tests` 的核心测试一起由 ctest 运行：
+
+```bash
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+CMake 选项 `CRDS_BUILD_TESTS`（默认 ON）关闭后不编译测试，也不需要 Test 模块。
+
 ### 本机没装 Qt：用 GitHub Actions 出可执行文件
 
 工程自带 `.github/workflows/build.yml`，推到 GitHub 后自动编译：
@@ -58,8 +69,11 @@ src/
   ui/MainWindow.*             主界面，界面刷新按 30fps 批量进行
   ui/PlotWidget.*             纯 QPainter 实时曲线控件（不依赖 Qt Charts / QCustomPlot）
   ui/LogModel.*               日志表模型与过滤
+tests/tst_*.cpp               Qt Test 单元测试（ctest 运行）
 tools/crds_sim.py             设备模拟器
 ```
+
+构建目标：`host_core`（core + protocol，静态库）→ `host_link`（link，静态库）→ `CRdSHost`（ui + main）。
 
 线程模型：`DeviceLink` 和协议对象都在工作线程里，收到数据后直接解析，解析结果通过队列信号进入界面线程；界面线程把日志、报文先缓存，再由 33ms 定时器批量刷新，高频数据不会卡住界面。
 
@@ -84,7 +98,7 @@ AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
 
 1. 新建 `src/protocol/CrdsProtocol.h/.cpp`，继承 `IProtocol`，实现 `feed()` / `reset()` / `name()`，需要心跳就实现 `encodeHeartbeat()`
 2. 在 `feed()` 里把报文解析成 `DataFrame`（数据）或 `LogEntry`（日志）后 `emit`，异常时 `emit frameError(...)`
-3. 在 `MainWindow.cpp` 里把 `new PlaceholderProtocol` 换成 `new CrdsProtocol`，并加到 `CMakeLists.txt`
+3. 在 `MainWindow.cpp` 里把 `new PlaceholderProtocol` 换成 `new CrdsProtocol`，并加到 `CMakeLists.txt` 的 `host_core` 源文件列表
 4. 同步修改 `tools/crds_sim.py` 的组帧函数，继续用模拟器测试
 
 如果正式协议的数据不是"一帧多通道浮点"，比如不同命令带不同数据项，可以在协议层把各数据项映射到固定通道号，界面不用改。
