@@ -9,3 +9,4 @@ function(crds_host_add_test name)
 endfunction()
 
 crds_host_add_test(tst_crc16)
+crds_host_add_test(tst_placeholderprotocol)
