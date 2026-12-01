@@ -79,7 +79,7 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     connect(m_params, &ParamPage::applyRequested, this, &CrdsWorkbench::applyParams);
     connect(m_params, &ParamPage::simParamsChanged, this, [this] {
         if (crds::SimDigitizer *sim = m_engine->simDigitizer())
-            sim->setSimParams(m_params->simParams());
+            sim->setSimParams(currentSimParams());  // 标定期间保持空腔覆盖
     });
 
     applyParams();
@@ -99,7 +99,7 @@ void CrdsWorkbench::applyParams()
     crds::ProcParams p = m_params->procParams();
     crds::SimDigitizer *sim = m_engine->simDigitizer();
     if (sim) {
-        const crds::SimParams sp = m_params->simParams();
+        const crds::SimParams sp = currentSimParams();  // 标定期间保持空腔覆盖
         sim->setSimParams(sp);
         // 仿真模式下 τ0 未标定时，直接用仿真腔参数算出的真值，开箱即可看到浓度
         if (p.phys.tau0_us <= 0.0) {
@@ -159,6 +159,20 @@ void CrdsWorkbench::stopAcq()
     updateButtons();
 }
 
+crds::SimParams CrdsWorkbench::currentSimParams() const
+{
+    crds::SimParams sp = m_params->simParams();
+    if (m_calibrating) {
+        // 仿真空腔：浓度、漂移、随机游走置 0，关闭扫描。
+        // 标定期间任何参数提交都走这里，避免把样品浓度重新写回仿真卡污染标定
+        sp.concentration_ppm = 0.0;
+        sp.concDriftAmp_ppm = 0.0;
+        sp.concWalk_ppm = 0.0;
+        sp.scan = false;
+    }
+    return sp;
+}
+
 void CrdsWorkbench::abortCalibration()
 {
     if (!m_calibrating)
@@ -196,12 +210,8 @@ void CrdsWorkbench::calibrate()
     if (crds::SimDigitizer *sim = m_engine->simDigitizer()) {
         // 仿真：临时把浓度设为 0、关闭扫描，模拟空腔。
         // 只统计这个参数版本之后生成的波形，队列里积压的旧数据和跨版本的平均都不会计入
-        crds::SimParams sp = m_params->simParams();
-        sp.concentration_ppm = 0.0;
-        sp.concDriftAmp_ppm = 0.0;
-        sp.concWalk_ppm = 0.0;
-        sp.scan = false;
-        minVersion = sim->setSimParams(sp);
+        m_calibrating = true;  // 先置位，currentSimParams() 返回空腔覆盖后的参数
+        minVersion = sim->setSimParams(currentSimParams());
         appendLog(1, u("仿真：标定期间浓度临时设为 0"));
     }
     m_calibrating = true;

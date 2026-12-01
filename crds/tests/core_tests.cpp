@@ -427,6 +427,158 @@ int main()
         CHECK(dir.find("样品A_01") != std::string::npos, "目录名=%s", dir.c_str());
     });
 
+    // 12. 回归（PR #3 审查 P2）：拟合区间远短于 τ 时 LM 达到迭代上限，必须判为未收敛，不能当作成功拟合
+    run("未收敛拟合判失败", [] {
+        std::mt19937 rng(12);
+        const double dt = 1e-7, tau = 4e-3;
+        auto y = makeDecay(4000, dt, 0.5, tau, 0.002, 0.0, rng);
+        const FitResult f = fitExponential(y.data(), 4000, dt);
+        const double rel = std::fabs(f.tau - tau) / tau;
+        std::printf("    ok=%d converged=%d iter=%d tau=%.1f us（真值 4000）\n", f.ok, f.converged, f.iterations, f.tau * 1e6);
+        CHECK(!f.ok || rel < 0.01, "ok=%d 但 τ 误差 %.1f%%", f.ok, rel * 100);
+        CHECK(f.ok == f.converged || !f.ok, "ok 与 converged 不一致");
+    });
+
+    // 13. 回归（PR #3 审查 P2×2）：空腔标定只统计新参数版本的数据；重新请求会清空旧累计；可以取消
+    run("空腔标定的版本边界、重启与取消", [] {
+        SimParams sample;
+        sample.spikeProb = 0.0;
+        sample.concDriftAmp_ppm = 0.0;
+        sample.concWalk_ppm = 0.0;
+        SimParams empty = sample;
+        empty.concentration_ppm = 0.0;
+        SimModel mSample(sample), mEmpty(empty);
+        const double tau0True = tau0Seconds(sample) * 1e6;
+        AcqConfig c = baseCfg();
+        uint64_t seq = 0;
+        auto feed = [&](CrdsEngine &eng, SimModel &m, uint64_t version, int n) {
+            for (int i = 0; i < n; ++i) {
+                Record r;
+                m.generate(c, 0.0, sample.fixedWavenumber, r);
+                r.seq = seq++;
+                r.configVersion = version;
+                eng.processForTest(r, 1);
+            }
+        };
+        auto makeEngine = [&](CrdsEngine &eng) {
+            ProcParams pp;
+            pp.phys.tau0_us = 20.0;  // 故意给一个错的初值，标定后应被覆盖
+            eng.setParams(pp);
+        };
+
+        // a) 版本边界：旧版本（含样品）数据不计入
+        {
+            CrdsEngine eng;
+            makeEngine(eng);
+            eng.calibrateEmptyCavity(5, 2);
+            feed(eng, mSample, 1, 10);
+            CHECK(eng.calibrating(), "旧版本数据不应完成标定");
+            feed(eng, mEmpty, 2, 5);
+            const double t0 = eng.stats().tau0_us;
+            CHECK(!eng.calibrating() && std::fabs(t0 / tau0True - 1.0) < 0.01, "τ0=%.3f 真值 %.3f", t0, tau0True);
+        }
+        // b) 重新请求：上一轮已累计的样品数据被丢弃
+        {
+            CrdsEngine eng;
+            makeEngine(eng);
+            eng.calibrateEmptyCavity(50, 0);
+            feed(eng, mSample, 1, 10);
+            eng.calibrateEmptyCavity(5, 2);
+            feed(eng, mEmpty, 2, 5);
+            const double t0 = eng.stats().tau0_us;
+            std::printf("    重启后 τ0=%.3f µs（真值 %.3f）\n", t0, tau0True);
+            CHECK(std::fabs(t0 / tau0True - 1.0) < 0.01, "τ0=%.3f 真值 %.3f", t0, tau0True);
+        }
+        // c) 取消：之后的数据不再改动 τ0
+        {
+            CrdsEngine eng;
+            makeEngine(eng);
+            eng.calibrateEmptyCavity(5, 0);
+            eng.cancelCalibration();
+            feed(eng, mEmpty, 0, 10);
+            CHECK(!eng.calibrating() && std::fabs(eng.stats().tau0_us - 20.0) < 1e-9, "取消后 τ0 被改为 %.3f",
+                  eng.stats().tau0_us);
+        }
+    });
+
+    // 14. 回归（PR #3 审查 P1）：先停采集再关录制，末组统计必须写进文件
+    run("停止时末组统计落盘", [] {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "crds_test_stop";
+        std::error_code ec;
+        for (auto &e : fs::recursive_directory_iterator(root, ec))
+            fs::permissions(e.path(), fs::perms::owner_write, fs::perm_options::add, ec);
+        fs::remove_all(root, ec);
+
+        CrdsEngine eng;
+        auto dig = std::make_unique<SimDigitizer>();
+        SimParams sp;
+        sp.concDriftAmp_ppm = 0.0;
+        dig->setSimParams(sp);
+        eng.setDigitizer(std::move(dig));
+        ProcParams pp;
+        pp.phys.tau0_us = tau0Seconds(sp) * 1e6;
+        pp.phys.repeatGroups = 100000;  // 运行中不会凑满一组，只能在停止时由 finishGroup 写出
+        eng.setParams(pp);
+        std::string err;
+        CHECK(eng.startRecording(root.string(), "stop", &err), "录制：%s", err.c_str());
+        CHECK(eng.start(baseCfg(), &err), "start：%s", err.c_str());
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        eng.stop();           // 工作台的顺序：先停采集
+        eng.stopRecording();  // 再关文件
+        int statRows = 0;
+        for (auto &e : fs::recursive_directory_iterator(root, ec)) {
+            if (e.path().filename().string().rfind("stats_", 0) != 0)
+                continue;
+            std::ifstream f(e.path());
+            std::string line;
+            while (std::getline(f, line))
+                if (!line.empty() && line[0] != '%' && line.rfind("host_time_ms", 0) != 0)
+                    ++statRows;
+        }
+        CHECK(statRows == 1, "统计文件数据行=%d（应为停止时写出的 1 组）", statRows);
+    });
+
+    // 15. 回归（PR #3 审查 P2）：同一秒内重复录制、两个写入器同时录同一样品，不能截断或冲突
+    run("录制文件名不冲突", [] {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "crds_test_names";
+        std::error_code ec;
+        for (auto &e : fs::recursive_directory_iterator(root, ec))
+            fs::permissions(e.path(), fs::perms::owner_write, fs::perm_options::add, ec);
+        fs::remove_all(root, ec);
+        std::string err;
+        auto writeOne = [&](ResultWriter &w, double tau) {
+            FitRow r;
+            r.valid = true;
+            r.tau_us = tau;
+            w.writeFit(r);
+        };
+        ResultWriter a, b, c;
+        CHECK(a.open(root.string(), "S", {}, &err), "a：%s", err.c_str());
+        writeOne(a, 11.0);
+        a.close();
+        CHECK(b.open(root.string(), "S", {}, &err), "b（同一秒重开）：%s", err.c_str());
+        CHECK(c.open(root.string(), "S", {}, &err), "c（与 b 同时）：%s", err.c_str());
+        writeOne(b, 22.0);
+        writeOne(c, 33.0);
+        const std::string dir = b.directory();
+        b.close();
+        c.close();
+        int fitFiles = 0, rows = 0;
+        for (auto &e : fs::directory_iterator(fs::u8path(dir))) {
+            if (e.path().filename().string().rfind("fit_", 0) != 0)
+                continue;
+            ++fitFiles;
+            std::ifstream f(e.path());
+            std::string line;
+            while (std::getline(f, line))
+                if (!line.empty() && line[0] != '%' && line.rfind("host_time_ms", 0) != 0)
+                    ++rows;
+        }
+        CHECK(fitFiles == 3 && rows == 3, "fit 文件 %d 个、数据行 %d（应各 3）", fitFiles, rows);
+    });
+
     std::printf("\n%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

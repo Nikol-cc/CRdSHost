@@ -4,6 +4,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -75,14 +76,29 @@ bool ResultWriter::open(const std::string &root, const std::string &sampleId,
             *err = "无法创建目录：" + ec.message();
         return false;
     }
-    const std::string stamp = fmtTime("%H%M%S");
-    const fs::path pFit = dir / ("fit_" + stamp + ".txt");
-    const fs::path pRej = dir / ("rejected_" + stamp + ".txt");
-    const fs::path pSta = dir / ("stats_" + stamp + ".txt");
+    // 每次录制用不冲突的文件名：同一秒内再次录制、或两个工作台写同一样品目录时追加 _2、_3……
+    // 绝不截断已有结果文件。进程内用互斥量保证“检查存在 + 创建”不被交错
+    static std::mutex s_nameMutex;
+    std::lock_guard<std::mutex> nameLock(s_nameMutex);
+    const std::string base = fmtTime("%H%M%S");
+    fs::path pFit, pRej, pSta;
+    bool found = false;
+    for (int n = 1; n <= 999 && !found; ++n) {
+        const std::string stamp = n == 1 ? base : base + "_" + std::to_string(n);
+        pFit = dir / ("fit_" + stamp + ".txt");
+        pRej = dir / ("rejected_" + stamp + ".txt");
+        pSta = dir / ("stats_" + stamp + ".txt");
+        found = !fs::exists(pFit, ec) && !fs::exists(pRej, ec) && !fs::exists(pSta, ec);
+    }
+    if (!found) {
+        if (err)
+            *err = "同一秒内录制次数过多，无法生成不冲突的文件名";
+        return false;
+    }
 
-    m_fit.open(pFit, std::ios::out | std::ios::trunc);
-    m_rejected.open(pRej, std::ios::out | std::ios::trunc);
-    m_stats.open(pSta, std::ios::out | std::ios::trunc);
+    m_fit.open(pFit, std::ios::out);
+    m_rejected.open(pRej, std::ios::out);
+    m_stats.open(pSta, std::ios::out);
     if (!m_fit || !m_rejected || !m_stats) {
         if (err)
             *err = "无法创建结果文件";

@@ -16,6 +16,7 @@ class ScopePage;
 
 namespace crds {
 struct EngineStats;
+struct SimParams;
 }
 
 class CrdsWorkbench : public QWidget {
@@ -36,6 +37,7 @@ private:
     void toggleRecording(bool on);
     void calibrate();
     void abortCalibration();  // 停止、掉线时中止标定并恢复仿真参数
+    crds::SimParams currentSimParams() const;  // 参数页的仿真参数；标定期间叠加空腔覆盖
     void onFault(int code, const QString &msg);
     void onStats(const crds::EngineStats &s);
     void appendLog(int level, const QString &text);
