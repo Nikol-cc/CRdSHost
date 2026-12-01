@@ -20,6 +20,11 @@ class DeviceLink : public QObject {
 public:
     enum Mode { TcpClient = 0, Udp = 1 };
 
+    // 连接后超过这么久没有收到任何合法帧（心跳帧也算）即视为设备无响应
+    static constexpr int kDefaultStallTimeoutMs = 5000;
+    // TCP 下无响应持续到超时的这个倍数时主动断开并重连
+    static constexpr int kStallReconnectFactor = 3;
+
     // 接管 protocol 的所有权（设为子对象，随本对象一起移到工作线程）
     explicit DeviceLink(IProtocol *protocol, QObject *parent = nullptr);
 
@@ -28,10 +33,8 @@ public:
     // 线程安全：控制是否把原始收发字节发给界面（高速数据时可关掉省开销）
     void setRawEchoEnabled(bool on) { m_rawEcho.store(on); }
 
-    // 无数据告警阈值（毫秒，默认 5000）；TCP 下超过 3 倍阈值主动断开重连。
-    // 只能在本对象所在线程、openLink 之前调用（主要供测试缩短等待）。
-    void setNoDataTimeoutMs(int ms) { m_noDataMs = ms > 0 ? ms : 1; }
-    int noDataTimeoutMs() const { return m_noDataMs; }
+    // 线程安全：无响应超时（毫秒，最小 50），下一次建立连接时生效。主要供测试缩短等待时间
+    void setStallTimeoutMs(int ms) { m_stallTimeoutMs.store(ms < 50 ? 50 : ms); }
 
 public slots:
     void openLink(int mode, const QString &host, quint16 remotePort, quint16 localPort);
@@ -43,8 +46,8 @@ signals:
     // 打开失败且不会再重试（UDP 地址无效、绑定失败）。TCP 自动重连期间不发。
     // attempt 是第几次 openLink（从 1 开始），调用方据此忽略过期的通知。
     void linkClosed(quint64 attempt, const QString &reason);
-    // 连接后超过阈值没有收到合法帧：stalled = true；恢复收帧或连接结束：stalled = false。
-    // 同一次无响应期间只发一次 true。
+    // 设备无响应状态变化：true = 连接后超时未收到合法帧；false = 恢复收到合法帧，或用户断开/重新打开。
+    // 同一次无响应期间（包括其间 TCP 的自动重连）只发一次 true。
     void dataStall(bool stalled);
     void rawData(const QByteArray &data, bool incoming);
     void rxBytes(qint64 n);
@@ -58,18 +61,16 @@ private slots:
     void onUdpReadyRead();
     void sendHeartbeat();
     void onFrameReceived();
-    void checkDataStall();
+    void checkStall();
 
 private:
     void handleIncoming(const QByteArray &data);
     void writeRaw(const QByteArray &data, bool echo);
     void scheduleReconnect();
     void cleanup();
+    void clearStall();
     void setState(bool connected, const QString &desc);
     void log(LogLevel level, const QString &text);
-    void startDataWatch();
-    void stopDataWatch();
-    QString noDataSecondsText() const;
 
     IProtocol *m_protocol;
     QTcpSocket *m_tcp = nullptr;
@@ -77,7 +78,7 @@ private:
     QTimer *m_reconnectTimer;
     QTimer *m_connectTimeout;
     QTimer *m_heartbeatTimer;
-    QTimer *m_watchTimer;
+    QTimer *m_stallTimer;          // 只在已连接时运行，周期检查距上一合法帧的时间
 
     int m_mode = TcpClient;
     QString m_host;
@@ -86,12 +87,11 @@ private:
     quint16 m_localPort = 0;
     bool m_wantOpen = false;
     bool m_connected = false;
-    quint64 m_openAttempt = 0;   // openLink 调用次数
+    bool m_stalled = false;        // 当前处于无响应期（已告警）
+    int m_activeStallMs = kDefaultStallTimeoutMs;   // 本次连接使用的超时
+    QElapsedTimer m_lastFrame;     // 本次连接内最后一个合法帧（或连接建立）的时刻
+    quint64 m_openAttempt = 0;     // openLink 调用次数
     QString m_lastError;
     std::atomic_bool m_rawEcho{true};
-
-    // 设备无响应检测（只在本线程访问）
-    QElapsedTimer m_sinceFrame;
-    int m_noDataMs = 5000;
-    bool m_stalled = false;
+    std::atomic_int m_stallTimeoutMs{kDefaultStallTimeoutMs};
 };

@@ -11,7 +11,12 @@ namespace {
 constexpr int kReconnectMs = 2000;
 constexpr int kConnectTimeoutMs = 3000;
 constexpr int kHeartbeatMs = 1000;
-constexpr int kStallReconnectFactor = 3;   // TCP 无响应超过阈值的倍数后断开重连
+constexpr int kMaxStallCheckMs = 200;   // 无响应检查周期上限（超时的 1/10，最多 200 ms）
+
+QString secondsText(int ms)
+{
+    return QString::number(ms / 1000.0);
+}
 }
 
 DeviceLink::DeviceLink(IProtocol *protocol, QObject *parent)
@@ -20,11 +25,11 @@ DeviceLink::DeviceLink(IProtocol *protocol, QObject *parent)
       m_reconnectTimer(new QTimer(this)),
       m_connectTimeout(new QTimer(this)),
       m_heartbeatTimer(new QTimer(this)),
-      m_watchTimer(new QTimer(this))
+      m_stallTimer(new QTimer(this))
 {
     m_protocol->setParent(this);
-    // 协议对象与本对象同线程，直连：每帧只刷新时间戳，超时判断放在定时器里
-    connect(m_protocol, &IProtocol::frameReceived, this, &DeviceLink::onFrameReceived);
+    // 协议对象是子对象，和本对象在同一线程；直连，每帧只刷新时间戳
+    connect(m_protocol, &IProtocol::frameReceived, this, &DeviceLink::onFrameReceived, Qt::DirectConnection);
 
     m_reconnectTimer->setSingleShot(true);
     m_reconnectTimer->setInterval(kReconnectMs);
@@ -47,7 +52,7 @@ DeviceLink::DeviceLink(IProtocol *protocol, QObject *parent)
     m_heartbeatTimer->setInterval(kHeartbeatMs);
     connect(m_heartbeatTimer, &QTimer::timeout, this, &DeviceLink::sendHeartbeat);
 
-    connect(m_watchTimer, &QTimer::timeout, this, &DeviceLink::checkDataStall);
+    connect(m_stallTimer, &QTimer::timeout, this, &DeviceLink::checkStall);
 }
 
 void DeviceLink::openLink(int mode, const QString &host, quint16 remotePort, quint16 localPort)
@@ -105,7 +110,6 @@ void DeviceLink::openLink(int mode, const QString &host, quint16 remotePort, qui
     log(LogLevel::Info, desc);
     setState(true, desc);
     m_heartbeatTimer->start();
-    startDataWatch();
     sendHeartbeat();   // 先发一包，让设备知道上位机地址
 }
 
@@ -145,13 +149,11 @@ void DeviceLink::onTcpConnected()
     log(LogLevel::Info, desc);
     setState(true, desc);
     m_heartbeatTimer->start();
-    startDataWatch();
 }
 
 void DeviceLink::onTcpDisconnected()
 {
     m_heartbeatTimer->stop();
-    stopDataWatch();
     if (m_connected)
         log(LogLevel::Warn, QString::fromUtf8("TCP 连接断开"));
     if (m_wantOpen) {
@@ -187,11 +189,10 @@ void DeviceLink::sendHeartbeat()
         writeRaw(hb, false);   // 心跳不回显，避免刷屏
 }
 
+// 每帧路径：只刷新时间戳；仅在从无响应恢复时记日志、发信号
 void DeviceLink::onFrameReceived()
 {
-    if (!m_watchTimer->isActive())
-        return;
-    m_sinceFrame.restart();   // 每帧路径只做这一件事
+    m_lastFrame.start();
     if (m_stalled) {
         m_stalled = false;
         log(LogLevel::Info, QString::fromUtf8("设备数据恢复"));
@@ -199,45 +200,25 @@ void DeviceLink::onFrameReceived()
     }
 }
 
-void DeviceLink::checkDataStall()
+// 定时器里检查：超过 N 告警一次；TCP 下超过 kStallReconnectFactor×N 主动断开并重连
+void DeviceLink::checkStall()
 {
-    if (!m_connected)
+    if (!m_connected || !m_lastFrame.isValid())
         return;
-    const qint64 elapsed = m_sinceFrame.elapsed();
-    if (!m_stalled && elapsed >= m_noDataMs) {
-        m_stalled = true;   // 同一次无响应只告警一次
-        log(LogLevel::Warn, QString::fromUtf8("设备无响应（%1 秒未收到有效数据）").arg(noDataSecondsText()));
+    const qint64 idle = m_lastFrame.elapsed();
+    if (!m_stalled && idle >= m_activeStallMs) {
+        m_stalled = true;
+        log(LogLevel::Warn, QString::fromUtf8("设备无响应（%1 秒未收到有效数据）").arg(secondsText(m_activeStallMs)));
         emit dataStall(true);
     }
-    if (m_mode == TcpClient && m_tcp && elapsed >= qint64(kStallReconnectFactor) * m_noDataMs) {
-        log(LogLevel::Warn, QString::fromUtf8("设备持续无响应，主动断开并重连"));
-        m_heartbeatTimer->stop();
-        stopDataWatch();
-        setState(false, QString::fromUtf8("设备无响应，%1 秒后重连").arg(kReconnectMs / 1000));
-        m_tcp->abort();   // 可能同步触发 onTcpDisconnected，重复调度重连无害
-        scheduleReconnect();
+    const qint64 dropMs = qint64(m_activeStallMs) * kStallReconnectFactor;
+    if (m_mode == TcpClient && m_tcp && idle >= dropMs) {
+        log(LogLevel::Warn, QString::fromUtf8("设备无响应超过 %1 秒，主动断开并重连").arg(secondsText(int(dropMs))));
+        m_stallTimer->stop();
+        m_tcp->abort();
+        if (m_connected)        // abort() 未同步发出 disconnected 时手动走一遍断线流程
+            onTcpDisconnected();
     }
-}
-
-void DeviceLink::startDataWatch()
-{
-    m_stalled = false;
-    m_sinceFrame.start();
-    m_watchTimer->start(qBound(20, m_noDataMs / 10, 500));
-}
-
-void DeviceLink::stopDataWatch()
-{
-    m_watchTimer->stop();
-    if (m_stalled) {
-        m_stalled = false;
-        emit dataStall(false);   // 让界面清掉“无数据”提示
-    }
-}
-
-QString DeviceLink::noDataSecondsText() const
-{
-    return QString::number(m_noDataMs / 1000.0, 'g', 3);
 }
 
 void DeviceLink::handleIncoming(const QByteArray &data)
@@ -280,7 +261,7 @@ void DeviceLink::cleanup()
     m_reconnectTimer->stop();
     m_connectTimeout->stop();
     m_heartbeatTimer->stop();
-    stopDataWatch();
+    m_stallTimer->stop();
     if (m_tcp) {
         m_tcp->disconnect(this);
         m_tcp->abort();
@@ -294,11 +275,30 @@ void DeviceLink::cleanup()
         m_udp = nullptr;
     }
     m_protocol->reset();
+    clearStall();
+}
+
+// 用户断开或重新打开：结束本次无响应期（不记日志）
+void DeviceLink::clearStall()
+{
+    m_lastFrame.invalidate();
+    if (m_stalled) {
+        m_stalled = false;
+        emit dataStall(false);
+    }
 }
 
 void DeviceLink::setState(bool connected, const QString &desc)
 {
     m_connected = connected;
+    if (connected) {
+        // 每次建立连接都重新计时；TCP 自动重连不清除已有的无响应状态，避免重复告警
+        m_activeStallMs = m_stallTimeoutMs.load();
+        m_lastFrame.start();
+        m_stallTimer->start(qBound(10, m_activeStallMs / 10, kMaxStallCheckMs));
+    } else {
+        m_stallTimer->stop();
+    }
     emit connectionChanged(connected, desc);
 }
 

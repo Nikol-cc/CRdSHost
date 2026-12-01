@@ -1,9 +1,10 @@
-// DeviceLink 单元测试：
-//   I-4 打开失败且不会再重试时发出 linkClosed，TCP 自动重连期间不发；
-//   I-5 连接后超时无合法帧发 dataStall(true) 且只发一次，收到合法帧后 dataStall(false)；TCP 超过 3N 断开重连。
+// DeviceLink 单元测试
+// I-4：打开失败且不会再重试时发出 linkClosed，TCP 自动重连期间不发。
+// I-5：设备无响应检测（dataStall 告警/恢复、同一无响应期只告警一次、TCP 3N 主动断开重连）。
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUdpSocket>
 #include <QtTest>
 
@@ -13,22 +14,33 @@
 #include "protocol/PlaceholderProtocol.h"
 
 namespace {
-
-// 取一个当前空闲的 UDP 端口
-quint16 freeUdpPort()
+QByteArray heartbeatFrame()
 {
-    QUdpSocket s;
-    s.bind(QHostAddress::LocalHost, 0);
-    return s.localPort();
+    return PlaceholderProtocol::buildFrame(PlaceholderProtocol::CmdHeartbeat, {});
 }
 
-// 一个 0 通道的合法数据帧
-QByteArray validDataFrame()
+// 收集 DeviceLink 的本地日志文本（直连，同一线程）
+void collectLogs(DeviceLink &link, QStringList &out)
 {
-    return PlaceholderProtocol::buildFrame(PlaceholderProtocol::CmdData, QByteArray(5, '\0'));
+    QObject::connect(&link, &DeviceLink::localLog, &link, [&out](const LogEntry &e) { out << e.text; });
 }
 
-} // namespace
+// 等上位机发来的第一包（打开时的心跳），返回上位机 UDP 本地端口；失败返回 0
+quint16 waitHostPort(QUdpSocket &dev)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!dev.hasPendingDatagrams() && t.elapsed() < 3000)
+        QTest::qWait(20);
+    if (!dev.hasPendingDatagrams())
+        return 0;
+    QByteArray buf(int(dev.pendingDatagramSize()), '\0');
+    QHostAddress from;
+    quint16 port = 0;
+    dev.readDatagram(buf.data(), buf.size(), &from, &port);
+    return port;
+}
+}  // namespace
 
 class TestDeviceLink : public QObject {
     Q_OBJECT
@@ -93,78 +105,128 @@ private slots:
         link.closeLink();
     }
 
-    // I-5：UDP 连接后无数据 → 告警一次；持续无数据不重复告警；收到合法帧 → 恢复
-    void udpNoDataStallAndRecover()
+    // UDP：设备一直不发数据 → 告警一次；持续无数据不重复告警；收到合法帧 → 恢复
+    void udpStallWarnsOnceAndRecovers()
     {
-        QUdpSocket peer;  // 充当设备端，接收上位机心跳（不回应）
-        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
-        const quint16 localPort = freeUdpPort();
+        QUdpSocket dev;
+        QVERIFY(dev.bind(QHostAddress::LocalHost, 0));
 
+        QStringList logs;  // 先于 link 构造，保证比 link 活得久
         DeviceLink link(new PlaceholderProtocol);
-        link.setNoDataTimeoutMs(300);
+        link.setStallTimeoutMs(300);
         QSignalSpy stall(&link, &DeviceLink::dataStall);
-        link.openLink(DeviceLink::Udp, QStringLiteral("127.0.0.1"), peer.localPort(), localPort);
+        collectLogs(link, logs);
+
+        link.openLink(DeviceLink::Udp, QStringLiteral("127.0.0.1"), dev.localPort(), 0);
+        const quint16 hostPort = waitHostPort(dev);
+        QVERIFY(hostPort != 0);
 
         QTRY_COMPARE_WITH_TIMEOUT(stall.count(), 1, 3000);
         QCOMPARE(stall.at(0).at(0).toBool(), true);
-        QTest::qWait(700);
-        QCOMPARE(stall.count(), 1);  // 同一次无响应只告警一次；UDP 不断开
 
-        QCOMPARE(peer.writeDatagram(validDataFrame(), QHostAddress::LocalHost, localPort),
-                 qint64(validDataFrame().size()));
+        QTest::qWait(800);  // 继续无数据：同一次无响应期间不再告警
+        QCOMPARE(stall.count(), 1);
+        QCOMPARE(logs.filter(QString::fromUtf8("设备无响应（")).size(), 1);
+
+        dev.writeDatagram(heartbeatFrame(), QHostAddress::LocalHost, hostPort);
         QTRY_COMPARE_WITH_TIMEOUT(stall.count(), 2, 3000);
         QCOMPARE(stall.at(1).at(0).toBool(), false);
+        QCOMPARE(logs.filter(QString::fromUtf8("设备数据恢复")).size(), 1);
 
         link.closeLink();
-        QCOMPARE(stall.count(), 2);  // 未处于无数据状态时断开不再发
+        QCOMPARE(stall.count(), 2);  // 未处于无响应时断开，不再发信号
     }
 
-    // I-5：UDP 持续收到合法帧时不告警
-    void udpSteadyDataNoStall()
+    // UDP：设备持续发合法帧 → 不告警
+    void udpSteadyFramesNoStall()
     {
-        QUdpSocket peer;
-        QVERIFY(peer.bind(QHostAddress::LocalHost, 0));
-        const quint16 localPort = freeUdpPort();
+        QUdpSocket dev;
+        QVERIFY(dev.bind(QHostAddress::LocalHost, 0));
 
         DeviceLink link(new PlaceholderProtocol);
-        link.setNoDataTimeoutMs(300);
+        link.setStallTimeoutMs(600);
         QSignalSpy stall(&link, &DeviceLink::dataStall);
-        link.openLink(DeviceLink::Udp, QStringLiteral("127.0.0.1"), peer.localPort(), localPort);
-        for (int i = 0; i < 10; ++i) {
-            peer.writeDatagram(validDataFrame(), QHostAddress::LocalHost, localPort);
-            QTest::qWait(80);
-        }
+
+        link.openLink(DeviceLink::Udp, QStringLiteral("127.0.0.1"), dev.localPort(), 0);
+        const quint16 hostPort = waitHostPort(dev);
+        QVERIFY(hostPort != 0);
+
+        QTimer feeder;
+        feeder.setInterval(100);
+        QObject::connect(&feeder, &QTimer::timeout, &dev, [&dev, hostPort] {
+            dev.writeDatagram(heartbeatFrame(), QHostAddress::LocalHost, hostPort);
+        });
+        feeder.start();
+        QTest::qWait(1500);
+        feeder.stop();
         QCOMPARE(stall.count(), 0);
         link.closeLink();
     }
 
-    // I-5：TCP 已连接但设备一直不发数据 → 告警，超过 3N 主动断开并重连（不发 linkClosed）
-    void tcpNoDataReconnects()
+    // UDP：无响应期间用户断开 → 发 dataStall(false)（不记恢复日志），界面据此复位
+    void udpCloseWhileStalledClears()
+    {
+        QUdpSocket dev;
+        QVERIFY(dev.bind(QHostAddress::LocalHost, 0));
+
+        QStringList logs;
+        DeviceLink link(new PlaceholderProtocol);
+        link.setStallTimeoutMs(200);
+        QSignalSpy stall(&link, &DeviceLink::dataStall);
+        collectLogs(link, logs);
+
+        link.openLink(DeviceLink::Udp, QStringLiteral("127.0.0.1"), dev.localPort(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(stall.count(), 1, 3000);
+        link.closeLink();
+        QCOMPARE(stall.count(), 2);
+        QCOMPARE(stall.at(1).at(0).toBool(), false);
+        QCOMPARE(logs.filter(QString::fromUtf8("设备数据恢复")).size(), 0);
+    }
+
+    // TCP：连上但设备不发数据 → N 告警；3N 主动断开；2 s 后自动重连；
+    // 重连仍属同一无响应期，不重复告警；新连接上收到合法帧 → 恢复
+    void tcpStallDisconnectsAndReconnects()
     {
         QTcpServer srv;
         QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
-        int accepted = 0;
-        connect(&srv, &QTcpServer::newConnection, this, [&srv, &accepted] {
-            while (QTcpSocket *s = srv.nextPendingConnection()) {
-                s->setParent(&srv);  // 保持连接但从不发数据
-                ++accepted;
-            }
-        });
 
+        QStringList logs;
         DeviceLink link(new PlaceholderProtocol);
-        link.setNoDataTimeoutMs(200);
+        link.setStallTimeoutMs(300);
         QSignalSpy stall(&link, &DeviceLink::dataStall);
-        QSignalSpy closed(&link, &DeviceLink::linkClosed);
-        link.openLink(DeviceLink::TcpClient, QStringLiteral("127.0.0.1"), srv.serverPort(), 0);
+        QSignalSpy conn(&link, &DeviceLink::connectionChanged);
+        collectLogs(link, logs);
 
-        QTRY_COMPARE_WITH_TIMEOUT(accepted, 1, 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(!stall.isEmpty(), 3000);
+        link.openLink(DeviceLink::TcpClient, QStringLiteral("127.0.0.1"), srv.serverPort(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(srv.hasPendingConnections(), 3000);
+        QTcpSocket *first = srv.nextPendingConnection();
+        QVERIFY(first);
+
+        QTRY_COMPARE_WITH_TIMEOUT(stall.count(), 1, 3000);
         QCOMPARE(stall.at(0).at(0).toBool(), true);
-        // 600 ms 无数据后断开，2 s 后重连成功
-        QTRY_VERIFY_WITH_TIMEOUT(accepted >= 2, 6000);
-        QVERIFY(stall.count() >= 2);
-        QCOMPARE(stall.at(1).at(0).toBool(), false);  // 断开时清除无数据状态
-        QCOMPARE(closed.count(), 0);
+
+        // 3N 后上位机主动断开：服务端看到连接关闭
+        QTRY_COMPARE_WITH_TIMEOUT(first->state(), QAbstractSocket::UnconnectedState, 3000);
+        QVERIFY(logs.filter(QString::fromUtf8("主动断开并重连")).size() >= 1);
+        bool sawDisconnect = false;
+        for (const auto &args : std::as_const(conn))
+            if (!args.at(0).toBool() && args.at(1).toString().contains(QString::fromUtf8("重连")))
+                sawDisconnect = true;
+        QVERIFY(sawDisconnect);
+
+        // 2 s 后自动重连
+        QTRY_VERIFY_WITH_TIMEOUT(srv.hasPendingConnections(), 5000);
+        QTcpSocket *second = srv.nextPendingConnection();
+        QVERIFY(second);
+        QCOMPARE(stall.count(), 1);
+        QCOMPARE(logs.filter(QString::fromUtf8("设备无响应（")).size(), 1);
+
+        second->write(heartbeatFrame());
+        second->flush();
+        QTRY_COMPARE_WITH_TIMEOUT(stall.count(), 2, 3000);
+        QCOMPARE(stall.at(1).at(0).toBool(), false);
+        QCOMPARE(logs.filter(QString::fromUtf8("设备数据恢复")).size(), 1);
+
         link.closeLink();
     }
 };

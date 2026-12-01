@@ -63,8 +63,8 @@ private:
     QWidget *buildRawTab();
     void buildStatusBar();
     void setInputsEnabled(bool enabled);
+    void updateConnStatus();
     void addLocalLog(LogLevel level, const QString &text);
-    void refreshConnStatus();
     QString channelName(int ch) const;
     void loadSettings();
     void saveSettings();
@@ -74,8 +74,8 @@ private:
     DeviceLink *m_link = nullptr;
     bool m_linkOpen = false;
     bool m_connected = false;
-    bool m_dataStalled = false;
-    QString m_connDesc;
+    bool m_dataStalled = false;  // 设备无响应（DeviceLink::dataStall）
+    QString m_connDesc;          // 最近一次 connectionChanged 的描述
     quint64 m_openAttempt = 0;   // 已投递的 openLink 次数，与 DeviceLink 的编号一一对应
 
     // 数据

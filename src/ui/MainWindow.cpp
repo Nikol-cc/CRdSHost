@@ -452,22 +452,21 @@ void MainWindow::onConnectionChanged(bool connected, const QString &desc)
 {
     m_connected = connected;
     m_connDesc = desc;
-    if (!connected)
-        m_dataStalled = false;
-    refreshConnStatus();
+    updateConnStatus();
 }
 
 void MainWindow::onDataStall(bool stalled)
 {
     m_dataStalled = stalled;
-    refreshConnStatus();
+    updateConnStatus();
 }
 
-void MainWindow::refreshConnStatus()
+// 连接状态显示：已连接为绿色；已连接但设备无响应为橙色并标注“无数据”；未连接为默认颜色
+void MainWindow::updateConnStatus()
 {
     if (m_connected && m_dataStalled) {
         m_statusConn->setText(m_connDesc + QString::fromUtf8("（无数据）"));
-        m_statusConn->setStyleSheet(QStringLiteral("color: #e67e22;"));   // 橙色：已连接但设备不发数据
+        m_statusConn->setStyleSheet(QStringLiteral("color: #e67e22;"));
         return;
     }
     m_statusConn->setText(m_connDesc);
