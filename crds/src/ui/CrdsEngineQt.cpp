@@ -64,6 +64,12 @@ bool CrdsEngineQt::setDigitizer(const crds::DigitizerChoice &choice, QString *er
     }
     if (m_engine.digitizer() && crds::sameDigitizerChoice(choice, m_choice))
         return true;
+    if (m_engine.recording()) {
+        // 录制文件里记的是开始录制时的采集卡，换卡后继续写会让数据来源对不上
+        if (err)
+            *err = QString::fromUtf8("录制中不能更换采集卡，请先停止录制");
+        return false;
+    }
     std::string e;
     std::unique_ptr<crds::IDigitizer> d = m_factory.create(choice, &e);
     if (!d) {
@@ -72,7 +78,11 @@ bool CrdsEngineQt::setDigitizer(const crds::DigitizerChoice &choice, QString *er
         return false;
     }
     crds::IDigitizer *raw = d.get();
-    m_engine.setDigitizer(std::move(d));  // 旧采集卡在这里停止并析构
+    if (!m_engine.setDigitizer(std::move(d), &e)) {  // 成功时旧采集卡在这里停止并析构
+        if (err)
+            *err = QString::fromStdString(e);
+        return false;
+    }
     m_sim = choice.kind == crds::DigitizerKind::Sim ? static_cast<crds::SimDigitizer *>(raw) : nullptr;
     m_choice = choice;
     return true;
