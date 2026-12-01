@@ -1,0 +1,123 @@
+#include "DigitizerFactory.h"
+
+#include "SimDigitizer.h"
+
+#include <utility>
+
+namespace crds {
+
+namespace {
+
+// 先于 DaqmxDigitizer 构造、后于它析构，保证采集卡关闭时驱动库仍在
+struct DaqmxApiHolder {
+    std::shared_ptr<const daqmx::Api> heldApi;
+};
+
+class OwningDaqmxDigitizer : private DaqmxApiHolder, public DaqmxDigitizer {
+public:
+    OwningDaqmxDigitizer(std::shared_ptr<const daqmx::Api> api, DaqmxOptions opt)
+        : DaqmxApiHolder{std::move(api)}, DaqmxDigitizer(heldApi.get(), std::move(opt))
+    {
+    }
+};
+
+} // namespace
+
+const char *digitizerKindKey(DigitizerKind kind)
+{
+    switch (kind) {
+    case DigitizerKind::Sim: return "sim";
+    case DigitizerKind::Daqmx: return "daqmx";
+    }
+    return "sim";
+}
+
+DigitizerKind digitizerKindFromKey(const std::string &key)
+{
+    if (key == "daqmx")
+        return DigitizerKind::Daqmx;
+    return DigitizerKind::Sim;
+}
+
+bool sameDigitizerChoice(const DigitizerChoice &a, const DigitizerChoice &b)
+{
+    if (a.kind != b.kind)
+        return false;
+    if (a.kind == DigitizerKind::Sim)
+        return true;  // 仿真卡没有序列号和通道配置
+    const DaqmxOptions &x = a.daqmx;
+    const DaqmxOptions &y = b.daqmx;
+    return a.serial == b.serial && a.daqmxLibrary == b.daqmxLibrary && x.signalChannel == y.signalChannel &&
+           x.acquireTtl == y.acquireTtl && x.ttlChannel == y.ttlChannel && x.triggerSource == y.triggerSource &&
+           x.terminalConfig == y.terminalConfig && x.rangeV == y.rangeV && x.readTimeoutS == y.readTimeoutS &&
+           x.triggerLostAfterTimeouts == y.triggerLostAfterTimeouts &&
+           x.maxSingleChannelRate == y.maxSingleChannelRate && x.maxAggregateRate == y.maxAggregateRate;
+}
+
+DigitizerFactory::DigitizerFactory() = default;
+DigitizerFactory::~DigitizerFactory() = default;
+
+void DigitizerFactory::setDaqmxApiForTest(std::shared_ptr<const daqmx::Api> api)
+{
+    m_testApi = std::move(api);
+}
+
+std::shared_ptr<const daqmx::Api> DigitizerFactory::daqmxApi(const std::string &library, std::string *err)
+{
+    if (m_testApi)
+        return m_testApi;
+    if (m_lib && m_lib->loaded() && m_libRequested == library)
+        return std::shared_ptr<const daqmx::Api>(m_lib, &m_lib->api());
+
+    // 换了库路径或上次没加载成功：重新加载。旧库由已创建的采集卡继续持有，不受影响。
+    // 加载失败不缓存，装好驱动后再点一次即可
+    auto lib = std::make_shared<daqmx::Library>();
+    if (!lib->load(library, err))
+        return nullptr;
+    m_lib = std::move(lib);
+    m_libRequested = library;
+    return std::shared_ptr<const daqmx::Api>(m_lib, &m_lib->api());
+}
+
+std::vector<DaqmxDigitizer::DeviceInfo> DigitizerFactory::listDaqmxDevices(const std::string &library,
+                                                                           std::string *err)
+{
+    const std::shared_ptr<const daqmx::Api> api = daqmxApi(library, err);
+    if (!api)
+        return {};
+    if (!api->complete()) {
+        if (err)
+            *err = "NI-DAQmx 驱动未加载";
+        return {};
+    }
+    std::string e;
+    auto devs = DaqmxDigitizer::listDevices(*api, &e);
+    if (!e.empty() && err)
+        *err = e;
+    return devs;
+}
+
+std::unique_ptr<IDigitizer> DigitizerFactory::create(const DigitizerChoice &choice, std::string *err)
+{
+    switch (choice.kind) {
+    case DigitizerKind::Sim: {
+        auto sim = std::make_unique<SimDigitizer>();
+        sim->open(choice.serial, nullptr);
+        return sim;
+    }
+    case DigitizerKind::Daqmx: {
+        std::shared_ptr<const daqmx::Api> api = daqmxApi(choice.daqmxLibrary, err);
+        if (!api)
+            return nullptr;
+        auto d = std::make_unique<OwningDaqmxDigitizer>(std::move(api), choice.daqmx);
+        if (!d->open(choice.serial, err))
+            return nullptr;
+        return d;
+    }
+    }
+    if (err)
+        *err = "未知的采集卡类型";
+    return nullptr;
+}
+
+} // namespace crds
