@@ -632,6 +632,68 @@ void testManySegmentsGrowth()
     std::filesystem::remove(path, ec);
 }
 
+void testChannelTypeFixed()
+{
+    std::printf("[通道首次写入后不能改变数据类型]\n");
+    // Codex #33 复现场景：同一通道先 float 后 double，两次都返回成功。NI 规范要求首次写入后类型固定
+    const std::string path = tmpPath("crds_tdms_typefix.tdms");
+    {
+        Writer w;
+        std::string err;
+        w.open(path, &err);
+        check(w.write("g", "c", std::vector<float>{1, 2}, &err), "首次按 float 写 g/c");
+        const uint64_t bytesBefore = w.bytesWritten();
+        const uint64_t segsBefore = w.segmentCount();
+        err.clear();
+        check(!w.write("g", "c", std::vector<double>{3, 4}, &err), "紧接着按 double 写被拒绝");
+        check(err.find("类型") != std::string::npos, "错误信息说明是类型变化");
+        check(w.bytesWritten() == bytesBefore && w.segmentCount() == segsBefore, "被拒绝时没有写任何字节");
+
+        // 隔段再出现：中间写别的通道，上一段索引里已经没有 g/c，仍要拒绝
+        check(w.write("g", "d", std::vector<int16_t>{7}, &err), "写另一个通道 g/d");
+        check(!w.write("g", "c", std::vector<int16_t>{5}, &err), "隔段后按 int16 写 g/c 被拒绝");
+        std::vector<float> fc = {9};
+        std::vector<double> dd = {8};
+        check(!w.writeSegment({{"g", "c", DataType::Float, fc.data(), fc.size()},
+                               {"g", "d", DataType::Double, dd.data(), dd.size()}},
+                              &err),
+              "多通道段里任一通道换类型，整段被拒绝");
+        check(w.write("g", "c", std::vector<float>{3, 4}, &err), "按原类型 float 继续写可以");
+
+        // 只设过属性、没写过数据的通道，首次写数据时可以选任意类型
+        w.setChannelProperty("g", "e", "unit", std::string("V"));
+        check(w.writeProperties(&err), "只写 g/e 的属性");
+        check(w.write("g", "e", std::vector<double>{0.5}, &err), "g/e 首次写数据按 double");
+
+        // 0 个点的通道也会在索引里声明类型，之后同样不能换
+        std::vector<double> none;
+        check(w.writeSegment({{"g", "z", DataType::Double, none.data(), 0}}, &err), "g/z 写 0 个 double");
+        check(!w.write("g", "z", std::vector<float>{1}, &err), "g/z 之后换 float 被拒绝");
+    }
+    File f;
+    std::string err;
+    check(readFile(path, &f, &err), "读回");
+    const Channel *c = f.channel("g", "c");
+    check(c && c->type == DataType::Float && c->data == std::vector<double>({1, 2, 3, 4}),
+          "g/c 只有 float 数据 1 2 3 4");
+    const Channel *d = f.channel("g", "d");
+    check(d && d->type == DataType::I16 && d->data == std::vector<double>({7}), "g/d 为 int16 数据 7");
+    const Channel *e = f.channel("g", "e");
+    check(e && e->type == DataType::Double && e->data == std::vector<double>({0.5}), "g/e 为 double 数据 0.5");
+
+    // 重新 open 后是新文件，类型记录清空
+    {
+        Writer w;
+        std::string err2;
+        w.open(path, &err2);
+        check(w.write("g", "c", std::vector<float>{1}, &err2), "第一个文件 float");
+        w.open(path, &err2);
+        check(w.write("g", "c", std::vector<double>{1}, &err2), "重新打开后可按 double 写");
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 void testWriterErrors()
 {
     std::printf("[写入器参数检查]\n");
@@ -671,6 +733,7 @@ int main()
     testTruncated();
     testCorrupt();
     testManySegmentsGrowth();
+    testChannelTypeFixed();
     testWriterErrors();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

@@ -43,6 +43,7 @@ w.close();
 - 属性用 `setFileProperty / setGroupProperty / setChannelProperty` 设置，在下一段写入；`close()` 时还没写的属性补一个只有元数据的段
 - 属性类型：int32、int64、uint32、uint64、double、string（UTF-8）、bool、时间戳
 - 通道数据类型：int8–uint64、float、double（不写字符串通道）
+- 通道第一次写入原始数据后数据类型固定（NI 格式规范 Raw Data 一节的要求）：之后用另一种类型写同一通道（包括隔了几段再出现），`writeSegment` 返回 false，整段不写任何字节。只设过属性、还没写过数据的通道不受限制；重新 `open` 新文件后重新计
 - 元数据里带原始数据的通道严格按 `writeSegment` 传入的顺序排列（与原始数据的实际存放顺序一致），不受属性设置顺序影响
 - 不写 `.tdms_index` 索引文件；LabVIEW / DIAdem 打开时会自动重建
 

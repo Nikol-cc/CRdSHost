@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -91,7 +92,7 @@ public:
     void setChannelProperty(const std::string &group, const std::string &channel, const std::string &name, Value v);
 
     // 写一个段：各通道按顺序追加数据。通道列表、类型、长度与上一段相同且没有待写属性时，只写原始数据。
-    // 只支持数值类型通道
+    // 只支持数值类型通道。通道首次写入后数据类型固定（NI 格式规范），之后换类型返回 false，不写任何字节
     bool writeSegment(const std::vector<ChannelData> &channels, std::string *err);
     // 只写待写属性（没有原始数据）
     bool writeProperties(std::string *err);
@@ -124,8 +125,9 @@ private:
 
     std::ofstream m_out;
     std::vector<PendingObject> m_pending;
-    std::set<std::string> m_written;        // 已写进文件的对象路径
-    std::vector<IndexEntry> m_prevIndex;    // 上一段的原始数据索引（判断能否省掉元数据）
+    std::set<std::string> m_written;                 // 已写进文件的对象路径
+    std::map<std::string, DataType> m_channelTypes;  // 各通道首次写入原始数据时的类型（之后不能改）
+    std::vector<IndexEntry> m_prevIndex;             // 上一段的原始数据索引（判断能否省掉元数据）
     bool m_havePrev = false;
     uint64_t m_segments = 0;
     uint64_t m_bytes = 0;

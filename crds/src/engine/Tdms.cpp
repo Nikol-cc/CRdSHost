@@ -477,6 +477,7 @@ bool Writer::open(const std::string &path, std::string *err)
     }
     m_pending.clear();
     m_written.clear();
+    m_channelTypes.clear();
     m_prevIndex.clear();
     m_havePrev = false;
     m_segments = 0;
@@ -596,6 +597,13 @@ bool Writer::writeSegmentImpl(const std::vector<ChannelData> &channels, std::str
                 return false;
             }
         }
+        // NI 格式规范（Raw Data 一节）：通道首次写入原始数据后不能再改数据类型。
+        // 按通道路径记住首次写入的类型（通道可能隔段再出现，不能只比上一段索引），在写任何字节之前拒绝
+        const auto typeIt = m_channelTypes.find(path);
+        if (typeIt != m_channelTypes.end() && typeIt->second != c.type) {
+            setErr(err, "通道已按另一种数据类型写过，不能改变类型：" + c.group + "/" + c.channel);
+            return false;
+        }
         const uint64_t sz = typeSize(c.type);
         if (c.count > (std::numeric_limits<uint64_t>::max() - rawLen) / sz) {
             setErr(err, "TDMS 段长度溢出");
@@ -714,6 +722,8 @@ bool Writer::writeSegmentImpl(const std::vector<ChannelData> &channels, std::str
 
     for (const std::string &p : paths)
         m_written.insert(p);
+    for (const IndexEntry &e : index)
+        m_channelTypes.emplace(e.path, e.type);
     m_pending.clear();
     // 只有带原始数据的段才能作为下一段省略元数据的依据：只写属性的段用了新对象列表，不含通道索引
     m_havePrev = !channels.empty();
