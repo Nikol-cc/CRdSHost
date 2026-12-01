@@ -579,6 +579,27 @@ int main()
         CHECK(fitFiles == 3 && rows == 3, "fit 文件 %d 个、数据行 %d（应各 3）", fitFiles, rows);
     });
 
+    // 16. 回归（PR #3 审查 P2）：关闭随机游走时清除已累积的游走量（空腔标定时浓度必须严格为设定值）
+    run("关闭随机游走即清零", [] {
+        SimParams sp;
+        sp.seed = 1;
+        sp.concDriftAmp_ppm = 0.0;
+        sp.concWalk_ppm = 2.0;
+        SimModel m(sp);
+        for (int i = 1; i <= 200; ++i)
+            m.advanceTo(i * 1.0);
+        const double before = m.trueConcentration(200.0) - sp.concentration_ppm;
+        // 设定值取 10 ppm 而不是 0：避免 max(0, …) 把负的残留游走掩盖掉
+        SimParams off = sp;
+        off.concentration_ppm = 10.0;
+        off.concWalk_ppm = 0.0;
+        m.setParams(off);
+        m.advanceTo(201.0);
+        std::printf("    游走累积 %.3f ppm，关闭游走后浓度 %.6f ppm（设定 10）\n", before, m.trueConcentration(201.0));
+        CHECK(std::fabs(before) > 1e-3, "前置条件：游走应已累积，实际 %.6f", before);
+        CHECK(m.trueConcentration(201.0) == 10.0, "浓度=%.6f", m.trueConcentration(201.0));
+    });
+
     std::printf("\n%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

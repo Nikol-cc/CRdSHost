@@ -36,6 +36,10 @@ void SimModel::setParams(const SimParams &p)
     m_p = p;
     if (reseed)
         m_rng.seed(p.seed);
+    // 关闭随机游走时一并清掉已累积的游走量，否则它要按 600 s 时间常数才衰减掉，
+    // 空腔标定等“浓度置 0”的场景里仍会残留吸收
+    if (p.concWalk_ppm <= 0.0)
+        m_walk = 0.0;
 }
 
 void SimModel::advanceTo(double t_s)
