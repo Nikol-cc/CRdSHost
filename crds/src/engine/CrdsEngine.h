@@ -72,8 +72,12 @@ public:
     void stop();
     bool running() const { return m_running.load(); }
 
-    // 空腔标定：接下来 n 次有效拟合的 τ 平均值作为 τ0
-    void calibrateEmptyCavity(int n = 50);
+    // 空腔标定：取接下来 n 次有效拟合的 τ 平均值作为 τ0。
+    // 只统计参数版本 >= minConfigVersion 的数据（切换到空腔参数后的波形），旧数据和跨版本的平均不计入。
+    // 重复调用会丢弃上一轮的累计重新开始；请求在处理线程里生效，线程安全。
+    void calibrateEmptyCavity(int n = 50, uint64_t minConfigVersion = 0);
+    void cancelCalibration();
+    bool calibrating() const { return m_calibActive.load(); }
     void setTau0us(double tau0_us);
 
     bool startRecording(const std::string &root, const std::string &sampleId, std::string *err);
@@ -122,8 +126,13 @@ private:
     bool m_haveScanPos = false;
     uint64_t m_scanPosCycle = 0;
     int m_scanPosIndex = -1;
-    // 标定
-    std::atomic<int> m_calibRemaining{0};
+    // 标定：请求由控制线程写入 pending，处理线程取走后才改动累计状态
+    std::mutex m_calibMutex;
+    int m_calibPendingN = -1;            // -1 无请求；0 取消；>0 开始新一轮
+    uint64_t m_calibPendingMinVersion = 0;
+    std::atomic<bool> m_calibActive{false};
+    int m_calibRemaining = 0;            // 以下只在处理线程访问
+    uint64_t m_calibMinVersion = 0;
     RunningStats m_calibStats;
 
     mutable std::mutex m_statsMutex;

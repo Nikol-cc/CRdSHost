@@ -55,9 +55,19 @@ void CrdsEngine::setTau0us(double tau0_us)
     m_paramsDirty = true;
 }
 
-void CrdsEngine::calibrateEmptyCavity(int n)
+void CrdsEngine::calibrateEmptyCavity(int n, uint64_t minConfigVersion)
 {
-    m_calibRemaining = std::max(1, n);
+    std::lock_guard<std::mutex> lk(m_calibMutex);
+    m_calibPendingN = std::max(1, n);
+    m_calibPendingMinVersion = minConfigVersion;
+    m_calibActive = true;
+}
+
+void CrdsEngine::cancelCalibration()
+{
+    std::lock_guard<std::mutex> lk(m_calibMutex);
+    m_calibPendingN = 0;
+    m_calibActive = false;
 }
 
 std::vector<SelfTestItem> CrdsEngine::selfTest(const AcqConfig &cfg)
@@ -100,6 +110,14 @@ bool CrdsEngine::start(const AcqConfig &cfg, std::string *err)
     m_spectrum.clear();
     m_haveScanPos = false;
     m_lowSnrRun = 0;
+    {
+        // 新一次采集不继承上次未完成的标定
+        std::lock_guard<std::mutex> lk(m_calibMutex);
+        m_calibPendingN = -1;
+        m_calibRemaining = 0;
+        m_calibStats.reset();
+        m_calibActive = false;
+    }
     {
         std::lock_guard<std::mutex> lk(m_statsMutex);
         m_stats = EngineStats();
@@ -315,6 +333,16 @@ void CrdsEngine::handleRecord(const Record &raw)
             m_kalman.setNoise(m_p.kalmanQ, m_p.kalmanR);
         }
     }
+    {
+        // 取走标定请求：开始新一轮或取消，都先清空上一轮的累计
+        std::lock_guard<std::mutex> lk(m_calibMutex);
+        if (m_calibPendingN >= 0) {
+            m_calibStats.reset();
+            m_calibRemaining = m_calibPendingN;
+            m_calibMinVersion = m_calibPendingMinVersion;
+            m_calibPendingN = -1;
+        }
+    }
 
     // 保留最近一条原始波形供显示（只在要出帧时才拷贝）
     const int64_t now = nowMs();
@@ -390,12 +418,13 @@ void CrdsEngine::handleRecord(const Record &raw)
         row.valid = fit.r2 >= m_p.r2Threshold;
 
         // 空腔标定
-        if (row.valid && m_calibRemaining.load() > 0) {
+        if (row.valid && m_calibRemaining > 0 && avg.configVersion >= m_calibMinVersion) {
             m_calibStats.add(fit.tau);
             if (--m_calibRemaining == 0) {
                 const double t0 = m_calibStats.mean();
                 m_calibStats.reset();
                 setTau0us(t0 * 1e6);
+                m_calibActive = false;  // 在 τ0 写入之后才清标志，界面看到"完成"时一定能读到新 τ0
                 std::ostringstream os;
                 os.precision(6);
                 os << "空腔标定完成：τ0 = " << t0 * 1e6 << " µs，反射率 R = "

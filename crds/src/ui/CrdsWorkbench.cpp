@@ -12,7 +12,6 @@
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
 #include <QTabWidget>
-#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 
@@ -151,11 +150,24 @@ void CrdsWorkbench::startAcq()
 
 void CrdsWorkbench::stopAcq()
 {
+    abortCalibration();
+    // 先停采集：处理线程会把队列里剩下的数据处理完、写出最后一组统计
+    m_engine->stop();
+    // 再关录制文件，保证文件内容和界面统计一致
     if (m_aRecord->isChecked())
         m_aRecord->setChecked(false);
-    m_engine->stop();
-    m_calibrating = false;
     updateButtons();
+}
+
+void CrdsWorkbench::abortCalibration()
+{
+    if (!m_calibrating)
+        return;
+    m_calibrating = false;
+    m_engine->engine().cancelCalibration();
+    if (crds::SimDigitizer *sim = m_engine->simDigitizer())
+        sim->setSimParams(m_params->simParams());  // 恢复仿真浓度
+    appendLog(2, u("空腔标定已中止"));
 }
 
 void CrdsWorkbench::toggleRecording(bool on)
@@ -180,26 +192,22 @@ void CrdsWorkbench::calibrate()
         QMessageBox::information(this, u("空腔标定"), u("请先开始采集，并确认腔内为空腔（无吸收样品）。"));
         return;
     }
+    uint64_t minVersion = 0;
     if (crds::SimDigitizer *sim = m_engine->simDigitizer()) {
-        // 仿真：临时把浓度设为 0、关闭扫描，模拟空腔
+        // 仿真：临时把浓度设为 0、关闭扫描，模拟空腔。
+        // 只统计这个参数版本之后生成的波形，队列里积压的旧数据和跨版本的平均都不会计入
         crds::SimParams sp = m_params->simParams();
         sp.concentration_ppm = 0.0;
         sp.concDriftAmp_ppm = 0.0;
         sp.concWalk_ppm = 0.0;
         sp.scan = false;
-        sim->setSimParams(sp);
+        minVersion = sim->setSimParams(sp);
         appendLog(1, u("仿真：标定期间浓度临时设为 0"));
     }
-    m_tau0BeforeCalib = m_engine->engine().stats().tau0_us;
     m_calibrating = true;
+    m_engine->engine().calibrateEmptyCavity(50, minVersion);
+    appendLog(1, u("开始空腔标定：取空腔数据的 50 次有效拟合平均 τ"));
     updateButtons();
-    // 等 0.5 秒，让队列和平均器里改参数之前的数据先处理完，再开始统计
-    QTimer::singleShot(500, this, [this] {
-        if (!m_calibrating || !m_engine->running())
-            return;
-        m_engine->engine().calibrateEmptyCavity(50);
-        appendLog(1, u("开始空腔标定：取接下来 50 次有效拟合的平均 τ"));
-    });
 }
 
 void CrdsWorkbench::onStats(const crds::EngineStats &s)
@@ -213,12 +221,13 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
                           .arg(s.fitsPerSecond, 0, 'f', 1)
                           .arg(s.queueDepth)
                           .arg(m_aRecord->isChecked() ? u(" | ● 录制中") : QString()));
-    if (m_calibrating && s.tau0_us > 0.0 && s.tau0_us != m_tau0BeforeCalib) {
+    if (m_calibrating && !m_engine->engine().calibrating()) {
         m_calibrating = false;
-        m_params->setTau0us(s.tau0_us);
+        const double tau0 = m_engine->engine().stats().tau0_us;  // 重新读取，s 可能是标定完成前的快照
+        m_params->setTau0us(tau0);
         if (crds::SimDigitizer *sim = m_engine->simDigitizer())
             sim->setSimParams(m_params->simParams());  // 恢复仿真浓度
-        QMessageBox::information(this, u("空腔标定完成"), u("τ0 = %1 µs，已写入参数页").arg(s.tau0_us, 0, 'f', 4));
+        QMessageBox::information(this, u("空腔标定完成"), u("τ0 = %1 µs，已写入参数页").arg(tau0, 0, 'f', 4));
         updateButtons();
     }
     if (!m_engine->running() && m_aStop->isEnabled())
@@ -232,7 +241,8 @@ void CrdsWorkbench::onFault(int code, const QString &msg)
     appendLog(fc == crds::FaultCode::LowSnr ? 2 : 3, QStringLiteral("[%1] %2").arg(title, msg));
 
     if (fc == crds::FaultCode::DeviceLost) {
-        // 规格书 3.10-4：掉线自动暂停，已采数据已落盘
+        // 规格书 3.10-4：掉线自动暂停，已采数据处理完并落盘
+        abortCalibration();
         m_engine->stop();
         updateButtons();
     }

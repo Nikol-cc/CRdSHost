@@ -35,6 +35,7 @@ private:
     void stopAcq();
     void toggleRecording(bool on);
     void calibrate();
+    void abortCalibration();  // 停止、掉线时中止标定并恢复仿真参数
     void onFault(int code, const QString &msg);
     void onStats(const crds::EngineStats &s);
     void appendLog(int level, const QString &text);
@@ -54,5 +55,4 @@ private:
     QAction *m_aRecord;
     QHash<int, qint64> m_lastPopupMs;  // 同类告警 5 秒内只弹一次
     bool m_calibrating = false;
-    double m_tau0BeforeCalib = 0.0;
 };
