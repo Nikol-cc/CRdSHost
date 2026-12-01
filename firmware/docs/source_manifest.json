@@ -1,0 +1,337 @@
+[
+  {
+    "path": ".gitignore",
+    "bytes": 130,
+    "sha256": "2eb5a0affe2751ab78487484bf60969271141bccb190330ec1b80e7b0210d853"
+  },
+  {
+    "path": "AGENTS.md",
+    "bytes": 2523,
+    "sha256": "984f2acd4b66b31550987b061470d207911ccc8f971b19601f99ae7e305c0386"
+  },
+  {
+    "path": "README.md",
+    "bytes": 4057,
+    "sha256": "b454fdd080e0f0f47daa4685b761c3fc8506ddf93eb01f0277cad36bd24bae45"
+  },
+  {
+    "path": "docs/verification/adc16_verification_20261201.txt",
+    "bytes": 12199,
+    "sha256": "95d81f8ba1f258a4baa4e02b6f31f89a9216a2d38a024ba0bd574dc571b7b93d"
+  },
+  {
+    "path": "reference/crds_three_wavelength_sim.m",
+    "bytes": 8433,
+    "sha256": "a99161ba6533ea36746c8ed420a056655243829c565e72e392efb7d9e0db896d"
+  },
+  {
+    "path": "reference/matlab/crds_fpga_reference.m",
+    "bytes": 3042,
+    "sha256": "5154e9eaa4cac6bb7187ef61ca80b1bc7abcd65bc40b4c6805b276d4057ebd94"
+  },
+  {
+    "path": "reference/model/generate_vectors.py",
+    "bytes": 15919,
+    "sha256": "3ec7569bba6fea33fee5e79f9655197f50a59c6c44564b745a14977538753c1b"
+  },
+  {
+    "path": "reference/vectors/exp_lut_q20.mem",
+    "bytes": 36864,
+    "sha256": "4b286278844fc8e21eecd112f90c426be4dba7510ee93b724c736ad50d5738a2"
+  },
+  {
+    "path": "reference/vectors/expected_best_params_q20.mem",
+    "bytes": 810,
+    "sha256": "a148d94b999128a7e2bed4bef6cde1eb606669f4264efc374585f9b07e2c5111"
+  },
+  {
+    "path": "reference/vectors/expected_curve_trace0_q20.mem",
+    "bytes": 10800,
+    "sha256": "094d54b83863843c6fb214641cdcad2b376263fc338e647de32cceead9b0a6fa"
+  },
+  {
+    "path": "reference/vectors/expected_lambda_nano.mem",
+    "bytes": 510,
+    "sha256": "453b943c120ded2286c3080b33a333cb51e72091551cf8d7ee0394c36733c959"
+  },
+  {
+    "path": "reference/vectors/expected_log_tau_q20.mem",
+    "bytes": 270,
+    "sha256": "d933d0cb9c2fed3ba003f1364e396004b7a502c773804b45ee1846d0b6e5d6eb"
+  },
+  {
+    "path": "reference/vectors/fpga_decay_trace0.csv",
+    "bytes": 117258,
+    "sha256": "68dd705f561312d82417569a8b6f47d66d198e4b45a6e1c553d17e0afb89ea10"
+  },
+  {
+    "path": "reference/vectors/init_params_q20.mem",
+    "bytes": 810,
+    "sha256": "78195687bfd3465fa27b246302743e9ee5c1edf07bc14d2d9e19aec3e80564ad"
+  },
+  {
+    "path": "reference/vectors/samples_q20.mem",
+    "bytes": 324000,
+    "sha256": "1232e80fff68056c11b2d16f78902e8898641f58c891f0be46788f2ae2903e0e"
+  },
+  {
+    "path": "reference/vectors/trace_results.csv",
+    "bytes": 5891,
+    "sha256": "450c010db6f1db275260f16b298c4c06c6ac9e715c4d9072d0fd2fd4b9cef68e"
+  },
+  {
+    "path": "reference/vectors/wavelength_summary.csv",
+    "bytes": 563,
+    "sha256": "5f34f763c02e94c7c78c95c8c6be64f260a7db7feb0a998ce18fefd6903ffe29"
+  },
+  {
+    "path": "TD_PRO/run_adc16_wrapper_check.do",
+    "bytes": 1677,
+    "sha256": "72584e9aa7c51876242eb32022f3682c8025f3e8d4bb0603f8a11929c0536d77"
+  },
+  {
+    "path": "TD_PRO/run_curve_modelsim.bat",
+    "bytes": 200,
+    "sha256": "01b2d10341a16d66d91d5c46576ee2d2d1c60a12108be826dc13ec769cf31a3e"
+  },
+  {
+    "path": "TD_PRO/run_curve.do",
+    "bytes": 886,
+    "sha256": "0722e6a2c9ee6ac28365cc04c9095d6492317394dd11008d74717cb61c2b0e81"
+  },
+  {
+    "path": "TD_PRO/run_full_modelsim.bat",
+    "bytes": 199,
+    "sha256": "1cd97c7be0293281d867d98b52c5154494c7ed4d8bc153141859f6b93e075a1b"
+  },
+  {
+    "path": "TD_PRO/run_full.do",
+    "bytes": 1519,
+    "sha256": "9a9da74c4dacbf5890a29c042ee8f5e39022df13a7909b0e80fe9cb9d2112dee"
+  },
+  {
+    "path": "TD_PRO/run_one_trace_full.do",
+    "bytes": 881,
+    "sha256": "d4bf5d5d13ca1b030b9ef2cfb4ecbbdd89604f18a5be4d74f93e91a913649746"
+  },
+  {
+    "path": "TD_PRO/run_stream_full_modelsim.bat",
+    "bytes": 233,
+    "sha256": "91541d872418ade50793e5fc201fdaa7bf2ade6916bd0a066020218b29773114"
+  },
+  {
+    "path": "TD_PRO/run_stream_smoke_modelsim.bat",
+    "bytes": 207,
+    "sha256": "ad6e9fc0ef77fefe6f09ca36fc1d609bba7022bebad6caece32f6bff519e20e2"
+  },
+  {
+    "path": "TD_PRO/run_stream_smoke.do",
+    "bytes": 1855,
+    "sha256": "89f2bbffe318f290ba38d949087fc9fe7cce484e8fa7ee951d001a19735d3181"
+  },
+  {
+    "path": "TD_PRO/run_td_adc16_gate_check.ps1",
+    "bytes": 1941,
+    "sha256": "30dc2234c1907dd2675627ef038a5cb6dedf452b7602e9237a5da401a8ca778d"
+  },
+  {
+    "path": "TD_PRO/run_td_adc16_wrapper_check.ps1",
+    "bytes": 1626,
+    "sha256": "1670206e2492d0959c322d3995cab9636c6da657d19014a92209bb60ad3c2bcd"
+  },
+  {
+    "path": "TD_PRO/run_td_gate_check.ps1",
+    "bytes": 1783,
+    "sha256": "624a33d40509f0e971b7870ecc18cfc8d00d975b3caf80474da0796533dccf4e"
+  },
+  {
+    "path": "TD_PRO/run_td_stream_check.ps1",
+    "bytes": 1392,
+    "sha256": "a734d40a6ebd0e5006bdb5af0a583323b30bc8dbd7d9bb73c3b6be8fb856d4e7"
+  },
+  {
+    "path": "TD_PRO/run_td_top_check.ps1",
+    "bytes": 1430,
+    "sha256": "0bb64082fbbab838bf98e2e9ebd37ed8dc441c255f52228e6ddd4e77d70bb40f"
+  },
+  {
+    "path": "TD_PRO/run_top_full_modelsim.bat",
+    "bytes": 203,
+    "sha256": "1255065954bfc7efeb5282bc52b2ebaea3d13c59f2e31b73039cedef69f5ec6b"
+  },
+  {
+    "path": "TD_PRO/run_top_full.do",
+    "bytes": 2111,
+    "sha256": "a5f4263f2ced886b0ffcbb5ade2198a2ad9be7d7b693b79904eb78270afb0151"
+  },
+  {
+    "path": "TD_PRO/run_top_smoke_modelsim.bat",
+    "bytes": 204,
+    "sha256": "78a67b29ec045c0e5e84bdfce06bca57a13f829e0547b9276067bbe7fdc61fc1"
+  },
+  {
+    "path": "TD_PRO/run_top_smoke.do",
+    "bytes": 2088,
+    "sha256": "aee0ab84f82a458dddc19c9b1dfbb415ef4813f8a9871c9f68dbaf5bfabddf19"
+  },
+  {
+    "path": "TD_PRO/formal_project/CRDS_FORMAL.al",
+    "bytes": 5630,
+    "sha256": "4b1db32d51ddcf6d676a62be30b0d86853dc1cbc86f307ff18bed19c6d6dd3ff"
+  },
+  {
+    "path": "TD_PRO/SRC/constraint/crds_100mhz.sdc",
+    "bytes": 60,
+    "sha256": "9a2516dc9ab463c2fc5bebd13e8f342a55d61e5a300b56ade60c53c9d5cea4e5"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_adc16_stream_top.v",
+    "bytes": 4024,
+    "sha256": "9f35dbecc5370c6939c4fece4bb8be8bd4ed5b66a6cf03b177d220be85e5ea55"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_adc16_to_q20.v",
+    "bytes": 591,
+    "sha256": "08e9237770b6196e91effba59587a8a394bae368e880a9b9dd1dca767cc239b6"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_curve_generator.v",
+    "bytes": 5009,
+    "sha256": "7cda5a76307b22c60f4910fda4e6d3a10f4b22a1fb2beb3af7281d62c2585e75"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_exp_lut.v",
+    "bytes": 3573,
+    "sha256": "dc91a5a7a78f72b5f77812ba40b3e8fa535ae921920eae1aa2b708d6d882ce2a"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_fpga_top.v",
+    "bytes": 11239,
+    "sha256": "c2f93f8d93dd3b7afe16ed655b791e5f4ad70fc8d0d7d63adb83b0b5e6d34af1"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_lambda_accum.v",
+    "bytes": 2781,
+    "sha256": "beed85a996629a0bf016a6f03db87acd982f5b6cebacf14eb2db9ac7ad46bd17"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_lambda_calc.v",
+    "bytes": 4566,
+    "sha256": "1ba5b7d3414ab69b649e601b7d21d7e9a34c2807f1b1d4c9abd7dfd5f9ae9e4c"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_nelder_mead.v",
+    "bytes": 16666,
+    "sha256": "2f6464e26c6075793ec846abc80bcbedfa72561cf051ffb7df21b048edb01258"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_objective.v",
+    "bytes": 6851,
+    "sha256": "69fd3c5388ea05c6b8788c1500de9b1741dbfae820f7ef31d1967751bf9a2f32"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_preset_rom.v",
+    "bytes": 1293,
+    "sha256": "a26085c8c8c60d296749b3fedd6bf406bbe2105a5126c0704e42cc982bcbc909"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_signed_divider.v",
+    "bytes": 3059,
+    "sha256": "f3f7b6f14585510a97f517c53e45cd93d11776e43e1a35a7fc67a3a8eff7c2fe"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_stream_top.v",
+    "bytes": 11945,
+    "sha256": "a82c832b778708d2b94216d1cc92dbce23e7adeb226c87f5030649e522a1b6be"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_synthesis_top.v",
+    "bytes": 2181,
+    "sha256": "9bd064443e779b5a178bbc67fa04ee8f7ce89d898e78bee49c75e96b3040af01"
+  },
+  {
+    "path": "TD_PRO/SRC/rtl/crds_trace_buffer.v",
+    "bytes": 1229,
+    "sha256": "99826077dfb3a0ceaac316d8e3bfde3e5f27240c9c572412936592856fec03ff"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v",
+    "bytes": 4061,
+    "sha256": "ddea3ffd421b87b73b129a3a94c4fb1f492a1e231115069466ca791abe04e8e5"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v",
+    "bytes": 1350,
+    "sha256": "2de8d587c1cf431546feefdaed47336ade0c72fafad774bd31e95d73e942e305"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_curve.v",
+    "bytes": 2463,
+    "sha256": "77cf60b9e4748bb40f283cf7ec4f3a7323c4e8186e3bc5477f870143e99f0e3e"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_fpga_top.v",
+    "bytes": 4966,
+    "sha256": "e56424a1276e4ba8e083736dfce77991845999a65c4ee3748f8cd34e9781a9f0"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_fpga.v",
+    "bytes": 6988,
+    "sha256": "e3d3a953623230fe9447484301c37ce63bd7d394227e05816db4eeb16c1f7495"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_parameters.v",
+    "bytes": 4222,
+    "sha256": "e98276fecd5f2fefe63b108d01df4c5b3a95d4f0250896a7dda6fa0b91b3eb1f"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_physical_parameters.v",
+    "bytes": 3878,
+    "sha256": "593040cd2323b9e699f308307121526f8f490b5ad77c6a0e08ca66e4009ce38b"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_signed_divider.v",
+    "bytes": 2388,
+    "sha256": "bde64f53c675d25a9f2bdf007b1c80ab0ee03f8116fe760b528a0265c7ee8ad2"
+  },
+  {
+    "path": "TD_PRO/SRC/tb/tb_crds_stream_top.v",
+    "bytes": 6260,
+    "sha256": "9a25eb22850a62b4a5f7e32dd2ae4feb9081492abdc7527ed9d5132072a494da"
+  },
+  {
+    "path": "TD_PRO/vectors/exp_lut_q20.mem",
+    "bytes": 36864,
+    "sha256": "4b286278844fc8e21eecd112f90c426be4dba7510ee93b724c736ad50d5738a2"
+  },
+  {
+    "path": "TD_PRO/vectors/expected_best_params_q20.mem",
+    "bytes": 810,
+    "sha256": "a148d94b999128a7e2bed4bef6cde1eb606669f4264efc374585f9b07e2c5111"
+  },
+  {
+    "path": "TD_PRO/vectors/expected_curve_trace0_q20.mem",
+    "bytes": 10800,
+    "sha256": "094d54b83863843c6fb214641cdcad2b376263fc338e647de32cceead9b0a6fa"
+  },
+  {
+    "path": "TD_PRO/vectors/expected_lambda_nano.mem",
+    "bytes": 510,
+    "sha256": "453b943c120ded2286c3080b33a333cb51e72091551cf8d7ee0394c36733c959"
+  },
+  {
+    "path": "TD_PRO/vectors/expected_log_tau_q20.mem",
+    "bytes": 270,
+    "sha256": "d933d0cb9c2fed3ba003f1364e396004b7a502c773804b45ee1846d0b6e5d6eb"
+  },
+  {
+    "path": "TD_PRO/vectors/init_params_q20.mem",
+    "bytes": 810,
+    "sha256": "78195687bfd3465fa27b246302743e9ee5c1edf07bc14d2d9e19aec3e80564ad"
+  },
+  {
+    "path": "TD_PRO/vectors/samples_q20.mem",
+    "bytes": 324000,
+    "sha256": "1232e80fff68056c11b2d16f78902e8898641f58c891f0be46788f2ae2903e0e"
+  }
+]

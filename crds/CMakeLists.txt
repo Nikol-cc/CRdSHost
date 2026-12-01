@@ -41,6 +41,18 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_core_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_core_tests COMMAND crds_core_tests)
+
+    # 与 FPGA 前期仿真参考向量交叉验证拟合与反演（参考向量存在时才加入）
+    get_filename_component(CRDS_FPGA_VECTORS "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/reference/vectors" ABSOLUTE)
+    if(EXISTS "${CRDS_FPGA_VECTORS}/samples_q20.mem" AND EXISTS "${CRDS_FPGA_VECTORS}/trace_results.csv")
+        add_executable(crds_fpga_ref_tests tests/fpga_ref_tests.cpp)
+        target_link_libraries(crds_fpga_ref_tests PRIVATE crds_core)
+        target_compile_definitions(crds_fpga_ref_tests PRIVATE CRDS_FPGA_VECTORS_DIR="${CRDS_FPGA_VECTORS}")
+        if(MSVC)
+            target_compile_options(crds_fpga_ref_tests PRIVATE /utf-8)
+        endif()
+        add_test(NAME crds_fpga_ref_tests COMMAND crds_fpga_ref_tests)
+    endif()
 endif()
 
 # ---- Qt 界面 ----
