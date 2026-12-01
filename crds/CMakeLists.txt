@@ -13,7 +13,7 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# ---- 纯 C++ 核心：采集抽象 / 仿真 / NI-DAQmx / 预处理 / 算法 / 引擎 / TXT 存储 ----
+# ---- 纯 C++ 核心：采集抽象 / 仿真 / NI-DAQmx / 预处理 / 算法 / 引擎 / TXT 与 TDMS 存储 ----
 add_library(crds_core STATIC
     src/acq/AcqTypes.cpp      src/acq/AcqTypes.h
     src/acq/IDigitizer.h
@@ -26,6 +26,7 @@ add_library(crds_core STATIC
     src/algo/Analysis.h
     src/engine/Results.cpp    src/engine/Results.h
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
+    src/engine/Tdms.cpp       src/engine/Tdms.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
@@ -64,6 +65,14 @@ if(CRDS_BUILD_TESTS)
         endif()
         add_test(NAME crds_fpga_ref_tests COMMAND crds_fpga_ref_tests)
     endif()
+
+    # TDMS 写入 / 读取（S2.4a）：手工拼字节对照、往返、截断、坏文件
+    add_executable(crds_tdms_tests tests/tdms_tests.cpp)
+    target_link_libraries(crds_tdms_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_tdms_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_tdms_tests COMMAND crds_tdms_tests)
 endif()
 
 # ---- Qt 界面 ----
@@ -102,5 +111,12 @@ if(CRDS_BUILD_TESTS)
     target_link_libraries(crds_dump_example PRIVATE crds_core)
     if(MSVC)
         target_compile_options(crds_dump_example PRIVATE /utf-8)
+    endif()
+
+    # 写一个 TDMS 示例文件，配合 tools/tdms_check.py 与 npTDMS 核对互通（docs/tdms.md 第 4 节）
+    add_executable(crds_tdms_example tools/tdms_example.cpp)
+    target_link_libraries(crds_tdms_example PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_tdms_example PRIVATE /utf-8)
     endif()
 endif()
