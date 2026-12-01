@@ -14,7 +14,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -32,16 +32,22 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
       - name: Deploy (windeployqt)
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/CRdSHost.exe dist/
+          Copy-Item build/crds/CRdSWorkbench.exe dist/
+          Copy-Item crds/INTEGRATION.md dist/
           Copy-Item tools/crds_sim.py dist/
           Copy-Item README.md dist/
           windeployqt --release --compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw dist/CRdSHost.exe
+          windeployqt --release --compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw dist/CRdSWorkbench.exe
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: CRdSHost-windows-x64
           path: dist
@@ -52,14 +58,14 @@ jobs:
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: CRdSHost-windows-x64.zip
 
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -73,8 +79,13 @@ jobs:
       - name: Build
         run: cmake --build build -j
 
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: CRdSHost-linux-x64
-          path: build/CRdSHost
+          path: |
+            build/CRdSHost
+            build/crds/CRdSWorkbench
