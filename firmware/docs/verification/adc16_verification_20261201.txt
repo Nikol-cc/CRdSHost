@@ -1,0 +1,267 @@
+# do Z:/AI_TEST/TD_PRO/run_adc16_wrapper_check.do
+# set env(MGLS_LICENSE_FILE) {D:/modeltech64_2020.4/LICENSE.TXT}
+# D:/modeltech64_2020.4/LICENSE.TXT
+# set env(LM_LICENSE_FILE) {D:/modeltech64_2020.4/LICENSE.TXT}
+# D:/modeltech64_2020.4/LICENSE.TXT
+# cd Z:/AI_TEST/TD_PRO
+# reading modelsim.ini
+# 
+# if {[file exists work_adc16]} {
+#     vdel -lib work_adc16 -all
+# }
+# vlib work_adc16
+# vmap work_adc16 work_adc16
+# Model Technology ModelSim SE-64 vmap 2020.4 Lib Mapping Utility 2020.10 Oct 13 2020
+# vmap work_adc16 work_adc16 
+# Modifying modelsim.ini
+# 
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_adc16_to_q20.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:15 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_adc16_to_q20.v 
+# -- Compiling module crds_adc16_to_q20
+# 
+# Top level modules:
+# 	crds_adc16_to_q20
+# End time: 11:30:15 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_exp_lut.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:15 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_exp_lut.v 
+# -- Compiling module crds_exp_lut
+# 
+# Top level modules:
+# 	crds_exp_lut
+# End time: 11:30:15 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_signed_divider.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:15 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_signed_divider.v 
+# -- Compiling module crds_signed_divider
+# 
+# Top level modules:
+# 	crds_signed_divider
+# End time: 11:30:15 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_objective.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:15 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_objective.v 
+# -- Compiling module crds_objective
+# 
+# Top level modules:
+# 	crds_objective
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:01
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_nelder_mead.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:16 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_nelder_mead.v 
+# -- Compiling module crds_nelder_mead
+# 
+# Top level modules:
+# 	crds_nelder_mead
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_lambda_calc.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:16 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_lambda_calc.v 
+# -- Compiling module crds_lambda_calc
+# 
+# Top level modules:
+# 	crds_lambda_calc
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_lambda_accum.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:16 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_lambda_accum.v 
+# -- Compiling module crds_lambda_accum
+# 
+# Top level modules:
+# 	crds_lambda_accum
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_trace_buffer.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:16 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_trace_buffer.v 
+# -- Compiling module crds_trace_buffer
+# 
+# Top level modules:
+# 	crds_trace_buffer
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_stream_top.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:16 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_stream_top.v 
+# -- Compiling module crds_stream_top
+# 
+# Top level modules:
+# 	crds_stream_top
+# End time: 11:30:16 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_adc16_stream_top.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/rtl/crds_adc16_stream_top.v 
+# -- Compiling module crds_adc16_stream_top
+# 
+# Top level modules:
+# 	crds_adc16_stream_top
+# End time: 11:30:17 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v 
+# -- Compiling module tb_crds_adc16_to_q20
+# 
+# Top level modules:
+# 	tb_crds_adc16_to_q20
+# End time: 11:30:17 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v 
+# -- Compiling module tb_crds_adc16_stream_top
+# 
+# Top level modules:
+# 	tb_crds_adc16_stream_top
+# End time: 11:30:17 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_parameters.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_parameters.v 
+# -- Compiling module tb_crds_parameters
+# 
+# Top level modules:
+# 	tb_crds_parameters
+# End time: 11:30:17 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_physical_parameters.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_physical_parameters.v 
+# -- Compiling module tb_crds_physical_parameters
+# 
+# Top level modules:
+# 	tb_crds_physical_parameters
+# End time: 11:30:17 on Dec 01,2026, Elapsed time: 0:00:00
+# Errors: 0, Warnings: 0
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_signed_divider.v
+# Model Technology ModelSim SE-64 vlog 2020.4 Compiler 2020.10 Oct 13 2020
+# Start time: 11:30:17 on Dec 01,2026
+# vlog -work work_adc16 Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_signed_divider.v 
+# -- Compiling module tb_crds_signed_divider
+# 
+# Top level modules:
+# 	tb_crds_signed_divider
+# End time: 11:30:18 on Dec 01,2026, Elapsed time: 0:00:01
+# Errors: 0, Warnings: 0
+# 
+# vsim -onfinish stop -t ps work_adc16.tb_crds_signed_divider
+# vsim -onfinish stop -t ps work_adc16.tb_crds_signed_divider 
+# Start time: 11:30:18 on Dec 01,2026
+# ** Note: (vsim-3812) Design is being optimized...
+# //  ModelSim SE-64 2020.4 Oct 13 2020
+# //
+# //  Copyright 1991-2020 Mentor Graphics Corporation
+# //  All Rights Reserved.
+# //
+# //  ModelSim SE-64 and its associated documentation contain trade
+# //  secrets and commercial or financial information that are the property of
+# //  Mentor Graphics Corporation and are privileged, confidential,
+# //  and exempt from disclosure under the Freedom of Information Act,
+# //  5 U.S.C. Section 552. Furthermore, this information
+# //  is prohibited from disclosure under the Trade Secrets Act,
+# //  18 U.S.C. Section 1905.
+# //
+# Loading work.tb_crds_signed_divider(fast)
+# run -all
+# PASS: signed iterative divider cases passed
+# ** Note: $finish    : Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_signed_divider.v(75)
+#    Time: 4026 ns  Iteration: 0  Instance: /tb_crds_signed_divider
+# Break at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_signed_divider.v line 75
+# Stopped at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_signed_divider.v line 75
+# 
+# vsim -onfinish stop -t ps work_adc16.tb_crds_adc16_to_q20
+# End time: 11:30:23 on Dec 01,2026, Elapsed time: 0:00:05
+# Errors: 0, Warnings: 0
+# vsim -onfinish stop -t ps work_adc16.tb_crds_adc16_to_q20 
+# Start time: 11:30:23 on Dec 01,2026
+# ** Note: (vsim-3812) Design is being optimized...
+# Loading work.tb_crds_adc16_to_q20(fast)
+# run -all
+# PASS: signed ADC16 to Q20 conversion
+# ** Note: $finish    : Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v(42)
+#    Time: 7 ns  Iteration: 0  Instance: /tb_crds_adc16_to_q20
+# Break at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v line 42
+# Stopped at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_to_q20.v line 42
+# 
+# vsim -onfinish stop -t ps -voptargs=+acc work_adc16.tb_crds_adc16_stream_top
+# End time: 11:30:26 on Dec 01,2026, Elapsed time: 0:00:03
+# Errors: 0, Warnings: 0
+# vsim -onfinish stop -t ps -voptargs="+acc" work_adc16.tb_crds_adc16_stream_top 
+# Start time: 11:30:26 on Dec 01,2026
+# ** Note: (vsim-3812) Design is being optimized...
+# ** Note: (vopt-143) Recognized 1 FSM in module "crds_nelder_mead(fast)".
+# ** Note: (vopt-143) Recognized 1 FSM in module "crds_stream_top(fast)".
+# ** Note: (vopt-143) Recognized 1 FSM in module "crds_objective(fast)".
+# ** Note: (vopt-143) Recognized 1 FSM in module "crds_lambda_calc(fast)".
+# ** Note: (vopt-143) Recognized 1 FSM in module "crds_exp_lut(fast)".
+# Loading work.tb_crds_adc16_stream_top(fast)
+# Loading work.crds_adc16_stream_top(fast)
+# Loading work.crds_adc16_to_q20(fast)
+# Loading work.crds_stream_top(fast)
+# Loading work.crds_trace_buffer(fast)
+# Loading work.crds_nelder_mead(fast)
+# Loading work.crds_objective(fast)
+# Loading work.crds_exp_lut(fast)
+# Loading work.crds_signed_divider(fast)
+# Loading work.crds_lambda_calc(fast)
+# Loading work.crds_lambda_accum(fast)
+# run -all
+# wavelength 0 final lambda = 231 nano-cm^-1
+# PASS: ADC16 stream processed 10 sequential traces and produced one mean
+# ** Note: $finish    : Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v(118)
+#    Time: 53432405 ns  Iteration: 1  Instance: /tb_crds_adc16_stream_top
+# Break in Module tb_crds_adc16_stream_top at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v line 118
+# Stopped at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_adc16_stream_top.v line 118
+# 
+# vsim -onfinish stop -t ps work_adc16.tb_crds_parameters
+# End time: 11:30:34 on Dec 01,2026, Elapsed time: 0:00:08
+# Errors: 0, Warnings: 0
+# vsim -onfinish stop -t ps work_adc16.tb_crds_parameters 
+# Start time: 11:30:34 on Dec 01,2026
+# ** Note: (vsim-3812) Design is being optimized...
+# Loading work.tb_crds_parameters(fast)
+# run -all
+# PASS: N_WAVELENGTH, N_REPEAT and N_SAMPLE are configurable
+# ** Note: $finish    : Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_parameters.v(130)
+#    Time: 365 ns  Iteration: 1  Instance: /tb_crds_parameters
+# Break at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_parameters.v line 130
+# Stopped at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_parameters.v line 130
+# 
+# vsim -onfinish stop -t ps work_adc16.tb_crds_physical_parameters
+# End time: 11:30:37 on Dec 01,2026, Elapsed time: 0:00:03
+# Errors: 0, Warnings: 0
+# vsim -onfinish stop -t ps work_adc16.tb_crds_physical_parameters 
+# Start time: 11:30:37 on Dec 01,2026
+# ** Note: (vsim-3812) Design is being optimized...
+# Loading work.tb_crds_physical_parameters(fast)
+# run -all
+# PASS: TIME_STEP_Q20 and reference tau are configurable
+# ** Note: $finish    : Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_physical_parameters.v(125)
+#    Time: 7705 ns  Iteration: 2  Instance: /tb_crds_physical_parameters
+# Break at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_physical_parameters.v line 125
+# Stopped at Z:/AI_TEST/TD_PRO/SRC/tb/tb_crds_physical_parameters.v line 125
+# quit -f
+# End time: 11:30:40 on Dec 01,2026, Elapsed time: 0:00:03
+# Errors: 0, Warnings: 0
