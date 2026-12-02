@@ -7,6 +7,13 @@
 
 #ifdef _WIN32
 #include <cwctype>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -105,16 +112,59 @@ bool unchanged(const fs::path &dst, uintmax_t srcSize, fs::file_time_type srcTim
     return std::chrono::duration_cast<std::chrono::milliseconds>(diff).count() <= tolMs;
 }
 
-// 复制一个文件：先写临时文件，设好修改时间，再替换目标，最后恢复源文件的权限（只读属性）
+// 路径本身是否为重分析点（Windows 的符号链接、目录联接等）；其他系统由 symlink_status 判断
+bool isReparsePoint(const fs::path &p)
+{
+#ifdef _WIN32
+    const DWORD a = ::GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    (void)p;
+    return false;
+#endif
+}
+
+// 在备份根目录 root 下逐级建立相对目录 relDir（不用 create_directories，它会顺着符号链接走）。
+// 任何一级已存在但不是真实目录（符号链接、目录联接、普通文件等）都拒绝，
+// 保证后续的复制、删除、重命名只发生在备份目录之内
+bool ensureDirUnder(const fs::path &root, const fs::path &relDir, std::string *why)
+{
+    fs::path cur = root;
+    fs::path relSoFar;
+    for (const fs::path &part : relDir) {
+        if (part.empty() || part == ".")
+            continue;
+        cur /= part;
+        relSoFar /= part;
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(cur, ec);
+        if (st.type() == fs::file_type::not_found) {
+            ec.clear();
+            fs::create_directory(cur, ec);
+            if (ec) {
+                *why = "无法创建目录 " + toUtf8(relSoFar) + "：" + ec.message();
+                return false;
+            }
+            continue;
+        }
+        if (ec) {
+            *why = "无法读取目录信息 " + toUtf8(relSoFar) + "：" + ec.message();
+            return false;
+        }
+        if (st.type() != fs::file_type::directory || isReparsePoint(cur)) {
+            *why = "备份目录中的 " + toUtf8(relSoFar) + " 是符号链接或不是目录，为避免写到备份目录之外，拒绝写入";
+            return false;
+        }
+    }
+    return true;
+}
+
+// 复制一个文件：先写临时文件，设好修改时间，再替换目标，最后恢复源文件的权限（只读属性）。
+// 调用前 dst 的上级目录已由 ensureDirUnder 检查过；dst 本身若是符号链接，只删除链接本身，不跟随
 bool copyOne(const fs::path &src, const fs::path &dst, fs::file_time_type srcTime, fs::perms srcPerms,
              uintmax_t *bytes, std::string *why)
 {
     std::error_code ec;
-    fs::create_directories(dst.parent_path(), ec);
-    if (ec) {
-        *why = "无法创建目录：" + ec.message();
-        return false;
-    }
     fs::path tmp = dst;
     tmp += kPartSuffix;
     if (fs::exists(fs::symlink_status(tmp, ec))) {
@@ -203,50 +253,68 @@ Report mirror(const std::string &srcDirUtf8, const std::string &dstDirUtf8, cons
         return r;
     }
 
-    fs::recursive_directory_iterator it(src, fs::directory_options::skip_permission_denied, ec);
-    if (ec) {
-        r.error = "无法读取数据目录：" + srcDirUtf8 + "（" + ec.message() + "）";
-        return r;
-    }
-    const fs::recursive_directory_iterator end;
-    while (it != end) {
-        const fs::path p = it->path();
-        const fs::path rel = p.lexically_relative(src);
-        const std::string relU8 = toUtf8(rel);
-        std::error_code sec;
-        const fs::file_status st = fs::symlink_status(p, sec);
-        if (sec) {
-            addFailure(r, opt, relU8, "无法读取文件信息：" + sec.message());
-        } else if (fs::is_directory(st)) {
-            // 目录本身不处理，文件复制时按需建
-        } else if (!fs::is_regular_file(st)) {
-            ++r.ignored;  // 符号链接、设备文件等
-        } else {
-            ++r.scanned;
-            const uintmax_t size = fs::file_size(p, sec);
-            const fs::file_time_type t = sec ? fs::file_time_type() : fs::last_write_time(p, sec);
+    // 自己维护目录栈逐层遍历（不用 recursive_directory_iterator + skip_permission_denied：
+    // 那样无权读取的子目录会被静默跳过）。读不了的子目录计入失败，其他目录照常处理
+    std::vector<fs::path> pending;  // 待处理的目录（相对 src）；空路径表示数据目录本身
+    pending.emplace_back();
+    bool rootDone = false;
+    while (!pending.empty()) {
+        const fs::path relDir = pending.back();
+        pending.pop_back();
+        const std::string relDirU8 = relDir.empty() ? std::string(".") : toUtf8(relDir);
+        std::error_code dec;
+        fs::directory_iterator it(relDir.empty() ? src : src / relDir, dec);
+        if (dec) {
+            if (!rootDone) {
+                r.error = "无法读取数据目录：" + srcDirUtf8 + "（" + dec.message() + "）";
+                return r;
+            }
+            addFailure(r, opt, relDirU8, "无法读取目录：" + dec.message());
+            continue;
+        }
+        rootDone = true;
+        const fs::directory_iterator end;
+        while (it != end) {
+            const fs::path p = it->path();
+            const fs::path rel = relDir / p.filename();
+            const std::string relU8 = toUtf8(rel);
+            std::error_code sec;
+            const fs::file_status st = fs::symlink_status(p, sec);
             if (sec) {
                 addFailure(r, opt, relU8, "无法读取文件信息：" + sec.message());
+            } else if (fs::is_directory(st)) {
+                pending.push_back(rel);  // 目录本身不复制，文件复制时按需建
+            } else if (!fs::is_regular_file(st)) {
+                ++r.ignored;  // 符号链接（含目录符号链接，不跟随）、设备文件等
             } else {
-                const fs::path target = dst / rel;
-                if (unchanged(target, size, t, opt.mtimeToleranceMs)) {
-                    ++r.skipped;
+                ++r.scanned;
+                const uintmax_t size = fs::file_size(p, sec);
+                const fs::file_time_type t = sec ? fs::file_time_type() : fs::last_write_time(p, sec);
+                std::string why;
+                if (sec) {
+                    addFailure(r, opt, relU8, "无法读取文件信息：" + sec.message());
+                } else if (!ensureDirUnder(dst, rel.parent_path(), &why)) {
+                    addFailure(r, opt, relU8, why);
                 } else {
-                    uintmax_t bytes = 0;
-                    std::string why;
-                    if (copyOne(p, target, t, st.permissions(), &bytes, &why)) {
-                        ++r.copied;
-                        r.bytesCopied += bytes;
+                    const fs::path target = dst / rel;
+                    if (unchanged(target, size, t, opt.mtimeToleranceMs)) {
+                        ++r.skipped;
                     } else {
-                        addFailure(r, opt, relU8, why);
+                        uintmax_t bytes = 0;
+                        if (copyOne(p, target, t, st.permissions(), &bytes, &why)) {
+                            ++r.copied;
+                            r.bytesCopied += bytes;
+                        } else {
+                            addFailure(r, opt, relU8, why);
+                        }
                     }
                 }
             }
-        }
-        it.increment(ec);
-        if (ec) {
-            addFailure(r, opt, relU8, "遍历中断：" + ec.message());
-            break;
+            it.increment(dec);
+            if (dec) {
+                addFailure(r, opt, relDirU8, "遍历目录中断：" + dec.message());
+                break;
+            }
         }
     }
     r.ok = r.failed == 0;

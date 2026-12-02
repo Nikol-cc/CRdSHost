@@ -226,11 +226,14 @@ void Monitor::evalTimeouts(int64_t t)
     // 数据还在到达（未超过无数据超时）但很久没有合格拟合：光路失锁；没有数据时归采集中断，不重复报
     const int64_t sinceGood = t - m_lastGoodFitMs;
     if (m_cfg.lockEnabled && !m_state[idx(Kind::OpticalLock)].active && sinceGood > m_cfg.lockNoGoodFitMs
-        && sinceData <= m_cfg.acqNoDataMs)
+        && sinceData <= m_cfg.acqNoDataMs) {
+        // 失锁之前的合格拟合不能算进恢复确认：恢复必须是报警之后重新连续 lockRecoverFits 次合格
+        m_goodFitRun = 0;
         raise(Kind::OpticalLock, t, 0.0,
               "光路失锁：" + formatNumber(static_cast<double>(m_cfg.lockNoGoodFitMs) / 1000.0, 4)
                   + " s 内没有合格的拟合（SNR ≥ " + formatNumber(m_cfg.snrThreshold, 4)
                   + " 且通过 R² 筛选），请检查光路");
+    }
 }
 
 bool Monitor::anyActive() const

@@ -24,7 +24,7 @@ struct Report {
     uint64_t scanned = 0;      // 源目录中的普通文件数
     uint64_t copied = 0;       // 本次复制（新增或更新）的文件数
     uint64_t skipped = 0;      // 未变化、跳过的文件数
-    uint64_t failed = 0;       // 复制失败的文件数
+    uint64_t failed = 0;       // 失败数：复制失败的文件 + 无法读取的子目录
     uint64_t ignored = 0;      // 跳过的符号链接等非普通文件
     uint64_t bytesCopied = 0;
     std::vector<std::string> failures;  // “相对路径：原因”，最多 maxFailureDetails 条
@@ -33,7 +33,9 @@ struct Report {
 // 把 srcDir 镜像到 dstDir（不存在则创建）：
 // - 只复制普通文件；新增或变化（大小不同或修改时间超出容差）的文件先写到同目录临时文件
 //   “<名字>.crdsbak-part”，完成后替换目标，目标文件保留源文件的修改时间和只读属性
-// - 不删除目标里多出来的文件（源里删掉的数据在备份里保留）；不跟随符号链接
+// - 不删除目标里多出来的文件（源里删掉的数据在备份里保留）；不跟随符号链接：
+//   源里的符号链接跳过；备份目录里某一级子目录是符号链接 / 目录联接时，该文件失败，不沿链接写到备份目录之外
+// - 无权读取的子目录计入 failed（ok 为 false），其他目录照常备份
 // - srcDir 与 dstDir 相同或互相包含时拒绝
 // 单个文件失败只记入 failures，不影响其他文件
 Report mirror(const std::string &srcDirUtf8, const std::string &dstDirUtf8, const Options &opt = Options());
