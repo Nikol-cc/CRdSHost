@@ -11,6 +11,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <locale>
 #include <map>
@@ -122,6 +123,26 @@ std::vector<std::string> splitTabs(const std::string &line)
         start = p + 1;
     }
     return out;
+}
+
+// 导入值转整数前的范围检查。非有限值或超出目标类型范围的浮点数直接转换是未定义行为，
+// 必须先挡掉。上限取略小于 2^63 / 2^64 的值，保证边界本身能精确转换。
+constexpr double kI64Limit = 9.2e18;            // < 2^63 ≈ 9.223e18
+constexpr double kU64Limit = 1.8e19;            // < 2^64 ≈ 1.845e19
+constexpr double kIntLimit = 2147483647.0;      // INT_MAX
+constexpr double kScanIndexLimit = 1e9;         // 扫描点上限，与原来的截断值一致
+
+bool inRange(double v, double lo, double hi)
+{
+    return std::isfinite(v) && v >= lo && v <= hi;
+}
+
+std::string numText(double v)
+{
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::setprecision(10) << v;
+    return os.str();
 }
 
 // 每条波形一个值的元数据通道
@@ -390,23 +411,40 @@ bool loadTdmsWaveforms(const std::string &path, const BatchParams &p, LoadedWave
         return false;
     }
 
-    auto metaAt = [&](size_t k, uint64_t i, double def) {
+    // 元数据值：通道不存在或值为 NaN / Inf 时取默认值（与原来一致）；
+    // 有限但超出目标类型范围时报错——转换前检查，避免浮点转整数越界的未定义行为
+    std::string metaErr;
+    auto metaAt = [&](size_t k, uint64_t i, double def, double lo, double hi) {
         const tdms::Channel *ch = meta[k].ch;
         if (!ch)
             return def;
         const double v = ch->data[static_cast<size_t>(i)];
-        return std::isfinite(v) ? v : def;
+        if (!std::isfinite(v))
+            return def;
+        if (!inRange(v, lo, hi)) {
+            if (metaErr.empty())
+                metaErr = "元数据通道 " + p.group + "/" + meta[k].name + " 第 " + std::to_string(i + 1) + " 个值 "
+                          + numText(v) + " 超出范围（" + numText(lo) + " ~ " + numText(hi) + "）";
+            return def;
+        }
+        return v;
     };
+    const double kHuge = std::numeric_limits<double>::max();
 
     out->records.resize(static_cast<size_t>(n));
     for (uint64_t i = 0; i < n; ++i) {
         Record &r = out->records[static_cast<size_t>(i)];
-        r.seq = static_cast<uint64_t>(std::max(0.0, metaAt(0, i, static_cast<double>(i))));
-        r.hostTimeMs = static_cast<int64_t>(std::llround(metaAt(1, i, static_cast<double>(startMs))));
-        r.wavenumber = metaAt(2, i, 0.0);
-        r.scanIndex = static_cast<int>(std::llround(std::clamp(metaAt(3, i, -1.0), -1.0, 1e9)));
-        r.scanCycle = static_cast<uint64_t>(std::max(0.0, metaAt(4, i, 0.0)));
-        r.configVersion = static_cast<uint64_t>(std::max(0.0, metaAt(5, i, 0.0)));
+        r.seq = static_cast<uint64_t>(metaAt(0, i, static_cast<double>(i), 0.0, kU64Limit));
+        r.hostTimeMs = static_cast<int64_t>(std::llround(metaAt(1, i, static_cast<double>(startMs), -kI64Limit, kI64Limit)));
+        r.wavenumber = metaAt(2, i, 0.0, -kHuge, kHuge);
+        r.scanIndex = static_cast<int>(std::llround(metaAt(3, i, -1.0, -1.0, kScanIndexLimit)));
+        r.scanCycle = static_cast<uint64_t>(metaAt(4, i, 0.0, 0.0, kU64Limit));
+        r.configVersion = static_cast<uint64_t>(metaAt(5, i, 0.0, 0.0, kU64Limit));
+        if (!metaErr.empty()) {
+            out->records.clear();
+            setErr(err, metaErr);
+            return false;
+        }
         r.dt = dt;
         r.preTrigger = static_cast<int>(pre);
         r.signal.resize(usamples);
@@ -474,7 +512,8 @@ bool loadFitTxt(const std::string &path, std::vector<FitRow> *rows, std::string 
             return false;
         }
         FitRow r;
-        std::string bad;
+        std::string bad;       // 第一个不是数值的列
+        std::string badRange;  // 第一个无效或超出范围的值（说明文字）
         auto get = [&](const char *name, double def) {
             const auto it = col.find(name);
             if (it == col.end())
@@ -487,30 +526,49 @@ bool loadFitTxt(const std::string &path, std::vector<FitRow> *rows, std::string 
             }
             return v;
         };
-        r.hostTimeMs = static_cast<int64_t>(std::llround(get("host_time_ms", 0.0)));
-        r.seq = static_cast<uint64_t>(std::max(0.0, get("seq", static_cast<double>(rows->size()))));
-        r.wavenumber = get("wavenumber_cm-1", 0.0);
-        r.scanCycle = static_cast<uint64_t>(std::max(0.0, get("scan_cycle", 0.0)));
-        r.scanIndex = static_cast<int>(std::llround(std::clamp(get("scan_index", -1.0), -1.0, 1e9)));
+        // 取值并检查范围：整数列在转换前必须是有限值且在目标类型范围内（否则转换是未定义行为）；
+        // 参与筛选、统计、分组的浮点列必须是有限值，否则 NaN / Inf 会污染均值和标准差
+        auto getIn = [&](const char *name, double def, double lo, double hi) {
+            const double v = get(name, def);
+            if (!inRange(v, lo, hi)) {
+                if (badRange.empty())
+                    badRange = std::string("列 ") + name + " 的值 " + numText(v) + " 无效或超出范围（" + numText(lo)
+                               + " ~ " + numText(hi) + "）";
+                return def;
+            }
+            return v;
+        };
+        const double kHuge = std::numeric_limits<double>::max();
+        r.hostTimeMs = static_cast<int64_t>(std::llround(getIn("host_time_ms", 0.0, -kI64Limit, kI64Limit)));
+        r.seq = static_cast<uint64_t>(getIn("seq", static_cast<double>(rows->size()), 0.0, kU64Limit));
+        r.wavenumber = getIn("wavenumber_cm-1", 0.0, -kHuge, kHuge);
+        r.scanCycle = static_cast<uint64_t>(getIn("scan_cycle", 0.0, 0.0, kU64Limit));
+        r.scanIndex = static_cast<int>(std::llround(getIn("scan_index", -1.0, -1.0, kScanIndexLimit)));
         r.tau_us = get("tau_us", 0.0);
+        // 以下几列只用于显示，允许 NaN / Inf（导出 Excel 时为空单元格）
         r.tauStdErr_us = get("tau_stderr_us", 0.0);
         r.A_mV = get("A_mV", 0.0);
         r.B_mV = get("B_mV", 0.0);
-        r.r2 = get("R2", 0.0);
-        r.snr = get("SNR", 0.0);
-        r.alpha_cm = get("alpha_cm-1", 0.0);
-        r.conc_ppm = get("conc_ppm", 0.0);
         r.concKalman_ppm = get("conc_kalman_ppm", 0.0);
         r.reflectivity = get("reflectivity", 0.0);
         r.loss = get("loss", 0.0);
-        r.spikesRemoved = static_cast<int>(get("spikes", 0.0));
-        r.iterations = static_cast<int>(get("iterations", 0.0));
+        // 参与筛选和统计的列：R² 不会大于 1
+        r.r2 = getIn("R2", 0.0, -kHuge, 1.0 + 1e-9);
+        r.snr = getIn("SNR", 0.0, -kHuge, kHuge);
+        r.alpha_cm = getIn("alpha_cm-1", 0.0, -kHuge, kHuge);
+        r.conc_ppm = getIn("conc_ppm", 0.0, -kHuge, kHuge);
+        r.spikesRemoved = static_cast<int>(getIn("spikes", 0.0, 0.0, kIntLimit));
+        r.iterations = static_cast<int>(getIn("iterations", 0.0, 0.0, kIntLimit));
         if (!bad.empty()) {
             setErr(err, "第 " + std::to_string(lineNo) + " 行：列 " + bad + " 不是数值");
             return false;
         }
         if (!std::isfinite(r.tau_us) || !(r.tau_us > 0.0)) {
             setErr(err, "第 " + std::to_string(lineNo) + " 行：tau_us 必须是正数");
+            return false;
+        }
+        if (!badRange.empty()) {
+            setErr(err, "第 " + std::to_string(lineNo) + " 行：" + badRange);
             return false;
         }
         rows->push_back(r);
@@ -751,7 +809,10 @@ bool exportXlsx(const BatchResult &r, const BatchParams &p, const std::string &u
         setErr(err, "分组统计行数超过 Excel 单张表上限");
         return false;
     }
-    auto nameOf = [&](size_t fi) { return fi < r.files.size() ? fileLabel(r.files[fi].path) : std::string(); };
+    // 不同目录下可能有同名文件（结果文件按日期 / 样品分目录，文件名只有时分秒），
+    // 所以结果表写完整路径，并写与“文件”表一致的文件编号（从 1 起），保证能唯一对应回源文件
+    auto pathOf = [&](size_t fi) { return fi < r.files.size() ? r.files[fi].path : std::string(); };
+    auto fileNo = [](size_t fi) { return Cell::num(static_cast<double>(fi + 1)); };
     auto timeCell = [](int64_t ms) {
         return ms > 0 ? Cell::dateTime(static_cast<double>(ms) / 1000.0) : Cell::empty();
     };
@@ -759,17 +820,19 @@ bool exportXlsx(const BatchResult &r, const BatchParams &p, const std::string &u
     xlsx::Workbook wb;
     {
         xlsx::Sheet &s = wb.addSheet("拟合结果");
-        s.addHeader({"文件", "序号", "波形序列号", "时间", "波数 cm⁻¹", "扫描周期", "扫描点", "τ µs", "τ 标准误 µs",
+        s.addHeader({"文件编号", "文件", "序号", "波形序列号", "时间", "波数 cm⁻¹", "扫描周期", "扫描点", "τ µs", "τ 标准误 µs",
                      "A mV", "B mV", "R²", "SNR", "有效", "α cm⁻¹", "浓度 ppm", "卡尔曼浓度 ppm", "反射率",
                      "单程损耗", "去毛刺点数", "迭代次数", "说明"});
         s.setFrozenRows(1);
-        s.setColumnWidth(0, 24);
-        s.setColumnWidth(3, 24);
-        s.setColumnWidth(21, 40);
+        s.setColumnWidth(0, 10);
+        s.setColumnWidth(1, 40);
+        s.setColumnWidth(4, 24);
+        s.setColumnWidth(22, 40);
         for (const BatchRow &b : r.rows) {
             const FitRow &x = b.row;
             xlsx::Row row;
-            row.push_back(Cell::str(nameOf(b.fileIndex)));
+            row.push_back(fileNo(b.fileIndex));
+            row.push_back(Cell::str(pathOf(b.fileIndex)));
             row.push_back(Cell::num(static_cast<double>(b.index + 1)));
             row.push_back(Cell::num(static_cast<double>(x.seq)));
             row.push_back(timeCell(x.hostTimeMs));
@@ -807,13 +870,14 @@ bool exportXlsx(const BatchResult &r, const BatchParams &p, const std::string &u
     }
     {
         xlsx::Sheet &s = wb.addSheet("分组统计");
-        s.addHeader({"文件", "时间", "扫描周期", "扫描点", "波数 cm⁻¹", "n", "τ 均值 µs", "τ 标准差 µs",
+        s.addHeader({"文件编号", "文件", "时间", "扫描周期", "扫描点", "波数 cm⁻¹", "n", "τ 均值 µs", "τ 标准差 µs",
                      "τ 方差 µs²", "α 均值 cm⁻¹", "α 标准差 cm⁻¹"});
         s.setFrozenRows(1);
-        s.setColumnWidth(0, 24);
-        s.setColumnWidth(1, 24);
+        s.setColumnWidth(0, 10);
+        s.setColumnWidth(1, 40);
+        s.setColumnWidth(2, 24);
         for (const BatchGroup &g : r.groups) {
-            s.addRow({Cell::str(nameOf(g.fileIndex)), timeCell(g.group.hostTimeMs),
+            s.addRow({fileNo(g.fileIndex), Cell::str(pathOf(g.fileIndex)), timeCell(g.group.hostTimeMs),
                       Cell::num(static_cast<double>(g.group.scanCycle)), Cell::num(g.group.scanIndex),
                       Cell::num(g.group.wavenumber), Cell::num(static_cast<double>(g.group.n)),
                       Cell::num(g.group.tauMean_us), Cell::num(g.group.tauStd_us), Cell::num(g.group.tauVar_us2),
@@ -822,14 +886,16 @@ bool exportXlsx(const BatchResult &r, const BatchParams &p, const std::string &u
     }
     {
         xlsx::Sheet &s = wb.addSheet("文件");
-        s.addHeader({"文件", "类型", "状态", "原始波形条数", "分析条数", "有效", "R² 剔除", "拟合失败", "说明"});
+        s.addHeader({"文件编号", "文件", "类型", "状态", "原始波形条数", "分析条数", "有效", "R² 剔除", "拟合失败", "说明"});
         s.setFrozenRows(1);
-        s.setColumnWidth(0, 40);
-        s.setColumnWidth(8, 60);
-        for (const BatchFileResult &f : r.files) {
+        s.setColumnWidth(0, 10);
+        s.setColumnWidth(1, 40);
+        s.setColumnWidth(9, 60);
+        for (size_t fi = 0; fi < r.files.size(); ++fi) {
+            const BatchFileResult &f = r.files[fi];
             const char *state = f.skipped ? "未处理" : (f.ok ? "完成" : "失败");
             std::string note = f.ok ? f.note : f.error;
-            s.addRow({Cell::str(f.path), Cell::str(fileKindName(f.kind)), Cell::str(state),
+            s.addRow({fileNo(fi), Cell::str(f.path), Cell::str(fileKindName(f.kind)), Cell::str(state),
                       Cell::num(static_cast<double>(f.waveforms)), Cell::num(static_cast<double>(f.analyzed)),
                       Cell::num(static_cast<double>(f.valid)), Cell::num(static_cast<double>(f.rejected)),
                       Cell::num(static_cast<double>(f.failed)), Cell::str(note)});

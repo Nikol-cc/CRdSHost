@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -71,6 +72,8 @@ struct WriteOptions {
     int scanPoints = 0;  // >0：scan_index 按 0..scanPoints-1 轮换，每点 perPoint 条
     int perPoint = 1;
     std::string group = "raw";
+    int badSeqAt = -1;      // >=0：seq 通道改用 double 写，第 badSeqAt 条写 badSeqValue（测试越界值）
+    double badSeqValue = 0.0;
 };
 
 // 用仿真模型生成 n 条衰荡，按 docs/batch-analysis.md 的约定写成 TDMS
@@ -106,8 +109,14 @@ bool writeSimTdms(const std::string &path, int n, uint32_t seed, const WriteOpti
         }
         std::vector<tdms::ChannelData> chans;
         chans.push_back({o.group, "signal", tdms::DataType::Float, r.signal.data(), r.signal.size()});
+        double seqD = static_cast<double>(seq);
+        if (i == o.badSeqAt)
+            seqD = o.badSeqValue;
         if (o.metaChannels) {
-            chans.push_back({o.group, "seq", tdms::DataType::U64, &seq, 1});
+            if (o.badSeqAt >= 0)
+                chans.push_back({o.group, "seq", tdms::DataType::Double, &seqD, 1});
+            else
+                chans.push_back({o.group, "seq", tdms::DataType::U64, &seq, 1});
             chans.push_back({o.group, "host_time_ms", tdms::DataType::I64, &tms, 1});
             chans.push_back({o.group, "wavenumber", tdms::DataType::Double, &nu, 1});
             chans.push_back({o.group, "scan_index", tdms::DataType::I32, &scanIndex, 1});
@@ -592,11 +601,133 @@ bool startsWithZip(const std::string &path)
     return in.gcount() == 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
 }
 
+// 回归（PR #48 审查 P2）：导入值在转换和统计前检查范围。
+// 原来 R2=inf、seq=1e300、alpha=nan 的行会被当成有效数据，统计结果变成 inf / nan，seq 转整数是未定义行为
+std::string fitLine(const std::string &seq, const std::string &r2, const std::string &alpha,
+                    const std::string &extra = "0\t5", const std::string &scanIndex = "-1",
+                    const std::string &stderrUs = "0.01")
+{
+    return "1764633600000\t" + seq + "\t6251.76\t0\t" + scanIndex + "\t30\t" + stderrUs + "\t500\t2\t" + r2
+           + "\t150\t" + alpha + "\t0\t0\t0\t0\t" + extra + "\n";
+}
+
+void testFitTxtRange()
+{
+    struct Case {
+        const char *name;
+        std::string line;
+        const char *col;
+    };
+    const std::vector<Case> cases = {
+        {"r2inf", fitLine("1", "inf", "0"), "R2"},
+        {"r2nan", fitLine("1", "nan", "0"), "R2"},
+        {"r2big", fitLine("1", "1.5", "0"), "R2"},
+        {"seqhuge", fitLine("1e300", "0.999", "0"), "seq"},
+        {"seqneg", fitLine("-1", "0.999", "0"), "seq"},
+        {"seqinf", fitLine("inf", "0.999", "0"), "seq"},
+        {"alphanan", fitLine("1", "0.999", "nan"), "alpha_cm-1"},
+        {"spikes", fitLine("1", "0.999", "0", "1e12\t5"), "spikes"},
+        {"iter", fitLine("1", "0.999", "0", "0\t-inf"), "iterations"},
+        {"scanidx", fitLine("1", "0.999", "0", "0\t5", "-2"), "scan_index"},
+        {"scanidx2", fitLine("1", "0.999", "0", "0\t5", "1e300"), "scan_index"},
+    };
+    std::vector<FitRow> rows;
+    std::string err;
+    for (const Case &c : cases) {
+        const std::string f = pathOf(std::string("range_") + c.name + ".txt");
+        writeText(f, std::string("% x\n") + kFitHeader + "\n" + fitLine("0", "0.999", "0") + c.line);
+        err.clear();
+        const bool ok = batch::loadFitTxt(f, &rows, &err);
+        CHECK(!ok);
+        CHECK(contains(err, "第 4 行") && contains(err, c.col) && contains(err, "超出范围"));
+        if (ok || !contains(err, c.col))
+            std::printf("  case %s: err=%s\n", c.name, err.c_str());
+    }
+
+    // 只用于显示的列允许 NaN / Inf；边界值可以正常转换
+    const std::string okFile = pathOf("range_ok.txt");
+    writeText(okFile, std::string(kFitHeader) + "\n" + fitLine("0", "1", "0", "0\t5", "-1", "nan")
+                          + fitLine("18000000000000000000", "-5", "0", "2147483647\t0", "1000000000", "inf"));
+    CHECK(batch::loadFitTxt(okFile, &rows, &err));
+    CHECK(rows.size() == 2);
+    if (rows.size() == 2) {
+        CHECK(std::isnan(rows[0].tauStdErr_us));
+        CHECK(rows[1].seq == 18000000000000000000ULL);
+        CHECK(rows[1].spikesRemoved == 2147483647);
+        CHECK(rows[1].scanIndex == 1000000000);
+    }
+
+    // 批量：坏值文件失败（带行号），不影响其他文件；汇总统计保持有限值
+    const std::string good = pathOf("range_good.txt");
+    writeText(good, std::string(kFitHeader) + "\n" + fitLine("0", "0.999", "1e-8") + fitLine("1", "0.998", "2e-8"));
+    const std::string bad = pathOf("range_r2inf.txt");
+    batch::BatchParams p = baseParams();
+    p.proc.r2Threshold = 0.9;
+    const batch::BatchResult r = batch::runBatch({bad, good}, p);
+    CHECK(r.files.size() == 2);
+    if (r.files.size() == 2) {
+        CHECK(!r.files[0].ok && contains(r.files[0].error, "第 4 行") && contains(r.files[0].error, "R2"));
+        CHECK(r.files[1].ok);
+    }
+    CHECK(r.summary.valid == 2);
+    CHECK(std::isfinite(r.summary.r2Mean) && std::isfinite(r.summary.alphaMean_cm)
+          && std::isfinite(r.summary.tauMean_us));
+    CHECK(std::fabs(r.summary.r2Mean - 0.9985) < 1e-12);
+
+    // TDMS 元数据通道：越界值报错（原来直接转 uint64 是未定义行为）；NaN 仍按缺省处理
+    WriteOptions o;
+    o.badSeqAt = 2;
+    o.badSeqValue = 1e300;
+    const std::string t1 = pathOf("range_seq.tdms");
+    CHECK(writeSimTdms(t1, 4, 31, o));
+    batch::LoadedWaveforms lw;
+    CHECK(!batch::loadTdmsWaveforms(t1, baseParams(), &lw, &err));
+    CHECK(contains(err, "seq") && contains(err, "第 3 个值") && contains(err, "超出范围"));
+    CHECK(lw.records.empty());
+
+    o.badSeqValue = -5.0;
+    const std::string t2 = pathOf("range_seqneg.tdms");
+    CHECK(writeSimTdms(t2, 4, 32, o));
+    CHECK(!batch::loadTdmsWaveforms(t2, baseParams(), &lw, &err));
+    CHECK(contains(err, "seq"));
+
+    o.badSeqValue = std::numeric_limits<double>::quiet_NaN();
+    const std::string t3 = pathOf("range_seqnan.tdms");
+    CHECK(writeSimTdms(t3, 4, 33, o));
+    CHECK(batch::loadTdmsWaveforms(t3, baseParams(), &lw, &err));
+    if (lw.records.size() == 4) {
+        CHECK(lw.records[1].seq == 1001);
+        CHECK(lw.records[2].seq == 2);  // NaN：按文件内顺序
+    }
+}
+
 bool zipContains(const std::string &path, const std::string &needle)
 {
     std::ifstream in(fs::u8path(path), std::ios::binary);
     const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     return data.find(needle) != std::string::npos;
+}
+
+// 从存储方式（不压缩）的 xlsx 里读第 sheet 张表某单元格的数值；找不到返回 -1
+double sheetCellNumber(const std::string &path, int sheet, const std::string &ref)
+{
+    std::ifstream in(fs::u8path(path), std::ios::binary);
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string name = "xl/worksheets/sheet" + std::to_string(sheet) + ".xml";
+    // 本地文件头里的文件名后面紧跟文件内容；内容到下一个 ZIP 头为止
+    size_t pos = data.find(name + "<?xml");
+    if (pos == std::string::npos)
+        return -1.0;
+    const size_t end = data.find("PK", pos);
+    const std::string xml = data.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    const size_t c = xml.find("<c r=\"" + ref + "\"");
+    if (c == std::string::npos)
+        return -1.0;
+    const size_t v = xml.find("<v>", c);
+    const size_t ve = xml.find("</v>", v);
+    if (v == std::string::npos || ve == std::string::npos)
+        return -1.0;
+    return std::stod(xml.substr(v + 3, ve - v - 3));
 }
 
 void testExport()
@@ -620,6 +751,28 @@ void testExport()
     CHECK(zipContains(out, "missing.tdms"));
     CHECK(zipContains(out, "拟合结果"));
     CHECK(zipContains(out, "分组统计"));
+
+    // 回归（PR #48 审查 P2）：不同目录下的同名文件在结果表里能区分——写完整路径和文件编号
+    fs::create_directories(g_dir / "2026-12-01" / "S1");
+    fs::create_directories(g_dir / "2026-12-02" / "S1");
+    const std::string d1 = pathOf("2026-12-01/S1/fit_120000.txt");
+    const std::string d2 = pathOf("2026-12-02/S1/fit_120000.txt");
+    writeText(d1, std::string(kFitHeader) + "\n" + fitLine("0", "0.999", "0") + fitLine("1", "0.999", "0"));
+    writeText(d2, std::string(kFitHeader) + "\n" + fitLine("0", "0.999", "0") + fitLine("1", "0.999", "0"));
+    batch::BatchParams p2 = baseParams();
+    p2.proc.phys.repeatGroups = 2;
+    const batch::BatchResult r2 = batch::runBatch({d1, d2}, p2);
+    CHECK(r2.rows.size() == 4 && r2.groups.size() == 2);
+    const std::string out2 = pathOf("same_name.xlsx");
+    CHECK(batch::exportXlsx(r2, p2, out2, &err));
+    CHECK(zipContains(out2, "文件编号"));
+    CHECK(zipContains(out2, d1));
+    CHECK(zipContains(out2, d2));
+    // “拟合结果”第 1 列是文件编号：第 4 行数据来自第 2 个文件
+    CHECK(sheetCellNumber(out2, 1, "A5") == 2.0);
+    CHECK(sheetCellNumber(out2, 1, "A2") == 1.0);
+    // “分组统计”第 2 组来自第 2 个文件
+    CHECK(sheetCellNumber(out2, 2, "A3") == 2.0);
 
     // 目标目录不存在：失败，不崩溃
     CHECK(!batch::exportXlsx(r, p, pathOf("no_such_dir/x.xlsx"), &err));
@@ -648,6 +801,7 @@ int main()
     testFitFailureMessage();
     testCancel();
     testFitTxt();
+    testFitTxtRange();
     testExport();
 
     std::error_code ec;
