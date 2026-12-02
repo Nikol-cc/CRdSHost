@@ -31,6 +31,8 @@ add_library(crds_core STATIC
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
     src/engine/Tdms.cpp       src/engine/Tdms.h
     src/engine/Xlsx.cpp       src/engine/Xlsx.h
+    # 外部辅助设备：辅助传感器、激光扫描（S2.9a）
+    src/acq/AuxDevices.cpp    src/acq/AuxDevices.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
@@ -103,6 +105,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_xlsx_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_xlsx_tests COMMAND crds_xlsx_tests)
+
+    # 外部辅助设备：通道校验、仿真读数与故障、元数据、激光扫描（S2.9a）
+    add_executable(crds_aux_tests tests/aux_tests.cpp)
+    target_link_libraries(crds_aux_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_aux_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_aux_tests COMMAND crds_aux_tests)
 endif()
 
 # ---- Qt 界面 ----
