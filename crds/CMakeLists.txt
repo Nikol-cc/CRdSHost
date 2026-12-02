@@ -24,6 +24,7 @@ add_library(crds_core STATIC
     src/dsp/Dsp.cpp           src/dsp/Dsp.h
     src/algo/ExpFit.cpp       src/algo/ExpFit.h
     src/algo/Analysis.h
+    src/algo/Voigt.cpp        src/algo/Voigt.h
     src/engine/Results.cpp    src/engine/Results.h
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
     src/engine/Tdms.cpp       src/engine/Tdms.h
@@ -73,6 +74,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_tdms_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_tdms_tests COMMAND crds_tdms_tests)
+
+    # Voigt 线型与拟合、谱线拼接、积分面积浓度（S2.5a）
+    add_executable(crds_voigt_tests tests/voigt_tests.cpp)
+    target_link_libraries(crds_voigt_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_voigt_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_voigt_tests COMMAND crds_voigt_tests)
 endif()
 
 # ---- Qt 界面 ----
