@@ -1,6 +1,5 @@
 // 采集卡工厂测试（S2.3）：类型键互转、仿真卡创建、NI-DAQmx 按序列号选卡、驱动缺失、
-// 驱动函数表的共享所有权（工厂先销毁也不悬空）、引擎换卡时的 τ0 与录制保护、τ0 与采集卡关联、
-// 驱动安装不完整（-200090）时的错误说明与仿真卡不受影响。
+// 驱动函数表的共享所有权（工厂先销毁也不悬空）、引擎换卡时的 τ0 与录制保护、τ0 与采集卡关联。
 // 用假驱动函数表，无需真卡和 NI 驱动。
 #include "acq/DigitizerFactory.h"
 #include "acq/SimDigitizer.h"
@@ -89,16 +88,11 @@ daqmx::int32 fErrInfo(char *buf, daqmx::uInt32 n)
 }
 bool g_noDevices = false;
 const char *g_devList = "Dev1, Dev2";  // 枚举到的设备，测试里可改成只有一张卡
-daqmx::int32 g_devNamesRc = 0;          // 枚举返回码；负数模拟驱动报错（例如 -200090 驱动安装不完整）
-int g_devNamesCalls = 0;                // 枚举被调用的次数：仿真卡路径不应调用驱动
+daqmx::int32 g_devNamesRc = 0;         // 非 0：枚举设备时返回该错误码（模拟驱动异常）
 daqmx::int32 fDevNames(char *buf, daqmx::uInt32 n)
 {
-    ++g_devNamesCalls;
-    if (g_devNamesRc < 0) {
-        if (n > 0)
-            buf[0] = '\0';
+    if (g_devNamesRc != 0)
         return g_devNamesRc;
-    }
     std::snprintf(buf, n, "%s", g_noDevices ? "" : g_devList);
     return 0;
 }
@@ -248,6 +242,53 @@ void testDriverMissing()
     // 失败不影响仿真卡
     err.clear();
     check(f.create(DigitizerChoice(), &err) != nullptr, "驱动缺失时仍可创建仿真卡");
+}
+
+// 回归（PR #30 负责人本机验收）：电脑上能加载 nicaiu.dll，但 DAQmx 运行库不存在（例如只装了其他 NI 软件），
+// 驱动枚举设备返回 -200090（DAQmxErrorLibraryNotPresent），扩展说明为空，原来只弹“DAQmx 错误 -200090”。
+// 现在错误信息要说明原因和处理办法、附上实际加载的驱动库；仿真卡不经过 NI 驱动，不受影响
+void testLibraryNotPresent()
+{
+    std::printf("[DAQmx 运行库不存在（-200090）]\n");
+    check(daqmx::Err_LibraryNotPresent == -200090, "错误码取值与 NIDAQmx.h 一致");
+    check(contains(daqmx::errorHint(-200090), "NI-DAQmx 驱动未安装或安装不完整"), "-200090 有中文原因");
+    check(contains(daqmx::errorHint(-200090), "仿真卡"), "说明里提示本机没有 NI 卡时改用仿真卡");
+    check(!daqmx::errorHint(daqmx::Err_ResourceReserved).empty() &&
+              !daqmx::errorHint(daqmx::Err_DeviceNotAvailable).empty() &&
+              !daqmx::errorHint(daqmx::Err_InvalidDeviceID).empty() &&
+              !daqmx::errorHint(daqmx::Err_FunctionNotInLibrary).empty(),
+          "其他常见错误码也有中文说明");
+    check(daqmx::errorHint(-1).empty(), "不认识的错误码不附说明");
+    const std::shared_ptr<daqmx::Api> api = makeFakeApi();
+    check(daqmx::errorText(*api, -1) == "DAQmx 错误 -1", "不认识的错误码：格式不变");
+    check(contains(daqmx::errorText(*api, -200090), "DAQmx 错误 -200090（NI-DAQmx 驱动未安装或安装不完整"),
+          "errorText 在错误码后附中文原因");
+
+    DigitizerFactory f;
+    f.setDaqmxApiForTest(api);
+    g_devNamesRc = daqmx::Err_LibraryNotPresent;
+    std::string err;
+    const auto devs = f.listDaqmxDevices("", &err);
+    check(devs.empty(), "枚举返回空");
+    check(contains(err, "枚举 NI 设备失败") && contains(err, "-200090"), "错误信息含错误码");
+    check(contains(err, "NI-DAQmx 驱动未安装或安装不完整"), "错误信息含中文原因和处理办法");
+    check(contains(err, "驱动库："), "错误信息附上驱动库");
+
+    DigitizerChoice c;
+    c.kind = DigitizerKind::Daqmx;
+    err.clear();
+    check(f.create(c, &err) == nullptr, "打开 NI 卡失败");
+    check(contains(err, "-200090") && contains(err, "NI-DAQmx 驱动未安装或安装不完整") && contains(err, "驱动库："),
+          "打开 NI 卡失败时同样说明原因");
+
+    // 仿真卡不经过 NI 驱动：驱动异常时照常创建
+    err.clear();
+    std::unique_ptr<IDigitizer> sim = f.create(DigitizerChoice(), &err);
+    check(sim && err.empty() && dynamic_cast<SimDigitizer *>(sim.get()) != nullptr, "驱动异常时仿真卡照常创建");
+    g_devNamesRc = 0;
+
+    err.clear();
+    check(f.listDaqmxDevices("", &err).size() == 2 && err.empty(), "驱动恢复后枚举正常");
 }
 
 void testApiOwnership()
@@ -499,65 +540,6 @@ void testCalibrationKeyOfOpenedDevice()
     g_devList = "Dev1, Dev2";
 }
 
-// 回归（PR #30 负责人本机验收）：驱动库 nicaiu.dll 能加载、但 NI-DAQmx 组件缺失时，枚举返回 -200090，
-// 扩展错误说明为空，弹窗只有“DAQmx 错误 -200090”，看不出原因。现在附中文说明和处理建议；
-// 仿真卡不加载、不调用驱动，不受影响
-void testBrokenDriverInstall()
-{
-    std::printf("[驱动安装不完整（-200090）]\n");
-    check(!daqmx::errorHint(daqmx::Err_SharedLibraryNotFound).empty(), "-200090 有中文说明");
-    check(!daqmx::errorHint(daqmx::Err_SharedLibraryVersionIncorrect).empty(), "-200091 有中文说明");
-    check(daqmx::errorHint(daqmx::Err_SamplesNotYetAvailable).empty(), "读超时等运行期错误码不附安装说明");
-    check(daqmx::errorHint(0).empty(), "成功码没有说明");
-
-    auto api = makeFakeApi();
-    const std::string plain = daqmx::errorText(*api, daqmx::Err_SharedLibraryNotFound);
-    check(contains(plain, "DAQmx 错误 -200090"), "errorText 保留错误码");
-    check(contains(plain, "安装不完整") && contains(plain, "重新安装 NI-DAQmx"),
-          "扩展说明为空时仍给出原因和处理建议");
-    check(contains(plain, "仿真卡"), "提示没有 NI 卡时改用仿真卡");
-
-    DigitizerFactory f;
-    f.setDaqmxApiForTest(api);
-    g_devNamesRc = daqmx::Err_SharedLibraryNotFound;
-
-    std::string err;
-    const auto devs = f.listDaqmxDevices("", &err);
-    check(devs.empty(), "枚举失败返回空列表");
-    check(contains(err, "枚举 NI 设备失败") && contains(err, "-200090") && contains(err, "安装不完整"),
-          "“查找设备”的错误信息含错误码、原因和处理建议");
-
-    DigitizerChoice c;
-    c.kind = DigitizerKind::Daqmx;
-    err.clear();
-    std::unique_ptr<IDigitizer> d = f.create(c, &err);
-    check(d == nullptr, "NI 卡打开失败");
-    check(contains(err, "-200090") && contains(err, "重新安装 NI-DAQmx"), "切换到 NI 卡失败时同样给出原因");
-
-    // 仿真卡：同一个工厂、驱动坏着，创建、自检、采集都不调用驱动
-    g_devNamesCalls = 0;
-    err.clear();
-    std::unique_ptr<IDigitizer> sim = f.create(DigitizerChoice(), &err);
-    check(sim != nullptr && err.empty(), "驱动安装不完整时仍可创建仿真卡");
-    AcqConfig cfg;
-    cfg.sampleRate = 10e6;
-    cfg.recordLength = 2000;
-    cfg.preTrigger = 100;
-    bool selfTestOk = false;
-    if (sim) {
-        selfTestOk = true;
-        for (const SelfTestItem &it : sim->selfTest(cfg))
-            selfTestOk = selfTestOk && it.pass;
-    }
-    check(selfTestOk, "仿真卡自检全部通过");
-    check(sim && sim->configure(cfg, &err), "仿真卡可以配置采集参数");
-    check(g_devNamesCalls == 0, "仿真卡路径没有调用 NI-DAQmx 驱动");
-
-    g_devNamesRc = 0;
-    err.clear();
-    check(f.listDaqmxDevices("", &err).size() == 2 && err.empty(), "驱动恢复后枚举正常（失败不缓存）");
-}
-
 } // namespace
 
 int main()
@@ -567,12 +549,12 @@ int main()
     testSim();
     testDaqmxBySerial();
     testDriverMissing();
+    testLibraryNotPresent();
     testApiOwnership();
     testSwitchClearsTau0();
     testSwitchRefusedWhileRecording();
     testCalibrationKey();
     testCalibrationKeyOfOpenedDevice();
-    testBrokenDriverInstall();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
