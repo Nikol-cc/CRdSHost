@@ -30,6 +30,7 @@ add_library(crds_core STATIC
     src/engine/Results.cpp    src/engine/Results.h
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
     src/engine/Tdms.cpp       src/engine/Tdms.h
+    src/engine/Xlsx.cpp       src/engine/Xlsx.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
@@ -94,6 +95,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_gas_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_gas_tests COMMAND crds_gas_tests)
+
+    # Excel（.xlsx）写入：列名、CRC、XML 转义、ZIP 结构（独立解析器核对）、上限与错误（S2.8a）
+    add_executable(crds_xlsx_tests tests/xlsx_tests.cpp)
+    target_link_libraries(crds_xlsx_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_xlsx_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_xlsx_tests COMMAND crds_xlsx_tests)
 endif()
 
 # ---- Qt 界面 ----
