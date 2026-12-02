@@ -202,20 +202,24 @@ void testTempNameCollision()
     writeFile(src / u8("a.crdsbak-part"), "真实 a.crdsbak-part");
     writeFile(src / u8("a.crdsbak-part-1"), "真实 a.crdsbak-part-1");
     writeFile(src / u8("a.crdsbak-part-2"), "真实 a.crdsbak-part-2");
+    // 与新的临时文件命名样式（.crdsbak-part-<序号>）相同的真实文件
+    writeFile(src / u8(".crdsbak-part-7"), "真实 .crdsbak-part-7");
 
     backup::Report r = backup::mirror(str(src), str(dst));
-    check(r.ok && r.copied == 4 && r.failed == 0, "4 个文件都复制成功");
+    check(r.ok && r.copied == 5 && r.failed == 0, "5 个文件都复制成功");
     check(readFile(dst / u8("a")) == "真实 a", "a 的备份正确");
     check(readFile(dst / u8("a.crdsbak-part")) == "真实 a.crdsbak-part", "a.crdsbak-part 的备份存在且内容正确");
     check(readFile(dst / u8("a.crdsbak-part-1")) == "真实 a.crdsbak-part-1"
               && readFile(dst / u8("a.crdsbak-part-2")) == "真实 a.crdsbak-part-2",
           "带序号样式的文件备份也都正确");
+    check(readFile(dst / u8(".crdsbak-part-7")) == "真实 .crdsbak-part-7", ".crdsbak-part-7 的备份正确");
 
     // 之后 a 更新、带后缀的文件从数据目录删除：再备份 a 时不能删掉它们的备份
     std::error_code ec;
     fs::remove(src / u8("a.crdsbak-part"), ec);
     fs::remove(src / u8("a.crdsbak-part-1"), ec);
     fs::remove(src / u8("a.crdsbak-part-2"), ec);
+    fs::remove(src / u8(".crdsbak-part-7"), ec);
     writeFile(src / u8("a"), "更新后的 a");
     r = backup::mirror(str(src), str(dst));
     check(r.ok && r.copied == 1, "更新 a");
@@ -224,7 +228,41 @@ void testTempNameCollision()
     check(readFile(dst / u8("a.crdsbak-part-1")) == "真实 a.crdsbak-part-1"
               && readFile(dst / u8("a.crdsbak-part-2")) == "真实 a.crdsbak-part-2",
           "源里已删除的带序号样式文件的备份仍保留");
-    check(tempFilesIn(dst) == 2, "没有留下新的临时文件");
+    check(readFile(dst / u8(".crdsbak-part-7")) == "真实 .crdsbak-part-7",
+          "源里已删除的 .crdsbak-part-7 备份仍保留");
+    check(tempFilesIn(dst) == 3, "没有留下新的临时文件");
+}
+
+// 回归（Codex P2）：源文件名接近单个名称长度上限（常见 255）时，临时文件名不能因为追加后缀而超限
+void testLongFileName()
+{
+    std::printf("[接近长度上限的文件名]\n");
+#ifdef _WIN32
+    // Windows 上先受整条路径长度（MAX_PATH）限制，单个名称上限不是瓶颈，跳过
+    std::printf("  （Windows 下跳过）\n");
+#else
+    const fs::path src = g_root / u8("长名源");
+    const fs::path dst = g_root / u8("长名备份");
+    const std::string name250(250, 'n');
+    const std::string name240 = std::string(236, 'm') + ".txt";
+    writeFile(src / u8(name250), "250 字符");
+    writeFile(src / u8(name240), "240 字符");
+    std::error_code ec;
+    if (!fs::exists(src / u8(name250), ec) || !fs::exists(src / u8(name240), ec)) {
+        std::printf("  （本文件系统不支持 250 字符的文件名，跳过）\n");
+        return;
+    }
+    backup::Report r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 2 && r.failed == 0, "长文件名的文件都备份成功");
+    check(readFile(dst / u8(name250)) == "250 字符" && readFile(dst / u8(name240)) == "240 字符",
+          "长文件名的备份内容正确");
+    check(tempFilesIn(dst) == 0, "不留临时文件");
+    // 更新后再备份（替换已有的长文件名备份）
+    writeFile(src / u8(name250), "250 字符，更新");
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 1, "长文件名的文件更新后再备份成功");
+    check(readFile(dst / u8(name250)) == "250 字符，更新", "长文件名的备份已更新");
+#endif
 }
 
 void testErrors()
@@ -435,6 +473,7 @@ int main()
 
     testFirstAndIncremental();
     testTempNameCollision();
+    testLongFileName();
     testErrors();
     testSymlink();
     testDestinationSymlink();

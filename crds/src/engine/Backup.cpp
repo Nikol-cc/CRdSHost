@@ -44,9 +44,11 @@ std::string toUtf8(const fs::path &p)
 #endif
 }
 
-// 临时文件名：“<名字>.crdsbak-part-<序号>”。序号每次不同，且只用当前不存在的名字，
-// 所以不会占用、删除或覆盖备份目录里已有的文件（数据目录里可能真有叫这个名字的文件）
-const char *const kPartSuffix = ".crdsbak-part-";
+// 临时文件名：目标所在目录里的“.crdsbak-part-<序号>”。名字不含原文件名，长度固定在 34 个字符以内，
+// 原文件名接近文件系统的单个名称长度上限（常见 255）时也不会超限。
+// 序号每次不同，且只用当前不存在的名字，所以不会占用、删除或覆盖备份目录里已有的文件
+// （数据目录里可能真有叫这个名字的文件）
+const char *const kPartPrefix = ".crdsbak-part-";
 const int kTempNameAttempts = 64;
 
 // 进程内递增的序号，起点取时钟，避免两次运行之间重复（mirror 可能在不同线程调用）
@@ -176,12 +178,17 @@ bool ensureDirUnder(const fs::path &root, const fs::path &relDir, std::string *w
 // （copy_options::none：目标已存在即失败），从不删除已有文件。成功时 *tmpOut 为临时文件路径
 bool copyToNewTemp(const fs::path &src, const fs::path &dst, fs::path *tmpOut, std::string *why)
 {
+    const fs::path dir = dst.parent_path();
     for (int attempt = 0; attempt < kTempNameAttempts; ++attempt) {
-        fs::path tmp = dst;
-        tmp += kPartSuffix;
-        tmp += std::to_string(g_tempSeq.fetch_add(1, std::memory_order_relaxed));
+        const fs::path tmp =
+            dir / (std::string(kPartPrefix) + std::to_string(g_tempSeq.fetch_add(1, std::memory_order_relaxed)));
         std::error_code ec;
         const fs::file_status st = fs::symlink_status(tmp, ec);
+        if (st.type() == fs::file_type::none) {
+            // 查询本身出错（不是“不存在”）：换名字也不会好，直接报告真实原因
+            *why = "复制失败：无法检查临时文件：" + ec.message();
+            return false;
+        }
         if (st.type() != fs::file_type::not_found)
             continue;  // 已被占用（真实文件、残留临时文件或链接），换下一个序号，不动它
         ec.clear();
