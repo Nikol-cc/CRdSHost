@@ -1,0 +1,290 @@
+// 定时自动备份测试（S2.8b-1）：首次镜像、增量（只复制新增 / 变化的文件）、保留修改时间和只读属性、
+// 覆盖只读的旧备份、源里删除的文件在备份里保留、中文路径、目录互相包含时拒绝、定时器
+#include "engine/Backup.h"
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+using namespace crds;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failed = 0;
+int g_checks = 0;
+
+void check(bool ok, const char *what)
+{
+    ++g_checks;
+    if (!ok) {
+        ++g_failed;
+        std::printf("  失败：%s\n", what);
+    }
+}
+
+bool contains(const std::string &s, const std::string &sub)
+{
+    return s.find(sub) != std::string::npos;
+}
+
+fs::path g_root;
+
+fs::path u8(const std::string &s)
+{
+#if defined(__cpp_char8_t)
+    return fs::path(std::u8string(s.begin(), s.end()));
+#else
+    return fs::u8path(s);
+#endif
+}
+
+std::string str(const fs::path &p)
+{
+#if defined(__cpp_char8_t)
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+#else
+    return p.u8string();
+#endif
+}
+
+void writeFile(const fs::path &p, const std::string &content)
+{
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << content;
+}
+
+std::string readFile(const fs::path &p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+bool readOnly(const fs::path &p)
+{
+    std::error_code ec;
+    return (fs::status(p, ec).permissions() & fs::perms::owner_write) == fs::perms::none;
+}
+
+void setReadOnly(const fs::path &p, bool ro)
+{
+    std::error_code ec;
+    fs::permissions(p, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                    ro ? fs::perm_options::remove : fs::perm_options::add, ec);
+}
+
+void makeAllWritable(const fs::path &dir)
+{
+    std::error_code ec;
+    if (!fs::exists(dir, ec))
+        return;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (fs::is_regular_file(it->symlink_status(ec)))
+            setReadOnly(it->path(), false);
+}
+
+// 把文件修改时间往前拨，模拟“很早以前写的”
+void ageFile(const fs::path &p, std::chrono::seconds by)
+{
+    std::error_code ec;
+    const auto t = fs::last_write_time(p, ec);
+    fs::last_write_time(p, t - by, ec);
+}
+
+void testFirstAndIncremental()
+{
+    std::printf("[首次镜像与增量]\n");
+    const fs::path src = g_root / u8("数据");
+    const fs::path dst = g_root / u8("备份") / u8("数据");
+    writeFile(src / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt"), "tau\t30.1\n");
+    writeFile(src / u8("2026-12-03") / u8("样品甲") / u8("stats_120000.txt"), "n\t10\n");
+    writeFile(src / u8("说明.txt"), "根目录文件");
+    // 已关闭的录制文件是只读的（ResultWriter::close）
+    setReadOnly(src / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt"), true);
+    ageFile(src / u8("说明.txt"), std::chrono::seconds(3600));
+
+    backup::Report r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.error.empty(), "首次备份成功");
+    check(r.scanned == 3 && r.copied == 3 && r.skipped == 0 && r.failed == 0, "首次备份复制全部 3 个文件");
+    check(r.bytesCopied == std::string("tau\t30.1\n").size() + std::string("n\t10\n").size()
+                               + std::string("根目录文件").size(),
+          "复制字节数正确");
+    check(readFile(dst / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt")) == "tau\t30.1\n",
+          "子目录里的文件内容一致");
+    check(readFile(dst / u8("说明.txt")) == "根目录文件", "中文文件名的内容一致");
+    check(readOnly(dst / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt")), "只读的源文件备份后也是只读");
+    check(!readOnly(dst / u8("说明.txt")), "可写的源文件备份后可写");
+    std::error_code ec;
+    const auto ts = fs::last_write_time(src / u8("说明.txt"), ec);
+    const auto td = fs::last_write_time(dst / u8("说明.txt"), ec);
+    const auto diff = ts > td ? ts - td : td - ts;
+    check(std::chrono::duration_cast<std::chrono::milliseconds>(diff).count() <= 2000, "备份保留源文件的修改时间");
+    check(!fs::exists(dst / u8("说明.txt.crdsbak-part"), ec), "不留临时文件");
+
+    // 第二次：没有变化，全部跳过
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 0 && r.skipped == 3, "没有变化时全部跳过");
+
+    // 追加写（录制中文件变大）、新增文件
+    writeFile(src / u8("2026-12-03") / u8("样品甲") / u8("stats_120000.txt"), "n\t10\nn\t20\n");
+    writeFile(src / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt"), "new");
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 2 && r.skipped == 2 && r.scanned == 4, "只复制变大的和新增的 2 个文件");
+    check(readFile(dst / u8("2026-12-03") / u8("样品甲") / u8("stats_120000.txt")) == "n\t10\nn\t20\n",
+          "变化的文件内容已更新");
+
+    // 大小不变但修改时间变了（超出容差）
+    writeFile(src / u8("说明.txt"), "根目录文件");  // 重写，时间是现在；备份里是 1 小时前
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 1, "大小相同但修改时间变化的文件重新复制");
+
+    // 源文件改动后覆盖只读的旧备份
+    const fs::path ro = src / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt");
+    setReadOnly(ro, false);
+    writeFile(ro, "tau\t31.7\nchanged\n");
+    setReadOnly(ro, true);
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 1, "只读的旧备份可以被更新");
+    check(readFile(dst / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt")) == "tau\t31.7\nchanged\n",
+          "只读旧备份的内容已替换");
+    check(readOnly(dst / u8("2026-12-03") / u8("样品甲") / u8("fit_120000.txt")), "替换后仍是只读");
+
+    // 源里删除的文件在备份里保留
+    setReadOnly(src / u8("说明.txt"), false);
+    fs::remove(src / u8("说明.txt"), ec);
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.scanned == 3 && r.copied == 0, "源里删除文件后不报错");
+    check(fs::exists(dst / u8("说明.txt"), ec), "源里删除的文件在备份里保留");
+
+    // 目标里有残留的临时文件（上次中断）：被覆盖，不影响结果
+    writeFile(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt.crdsbak-part"), "残留");
+    writeFile(src / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt"), "newer content");
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 1, "有残留临时文件时照常备份");
+    check(!fs::exists(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt.crdsbak-part"), ec),
+          "残留临时文件被清理");
+    check(readFile(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt")) == "newer content",
+          "内容为最新");
+
+    // 路径末尾带分隔符
+    r = backup::mirror(str(src) + "/", str(dst) + "/");
+    check(r.ok && r.copied == 0 && r.skipped == 3, "路径末尾带“/”时相对路径正确");
+    check(!fs::exists(dst.parent_path() / u8("fit_120000.txt"), ec), "没有把文件写到备份目录外");
+}
+
+void testErrors()
+{
+    std::printf("[错误与拒绝]\n");
+    const fs::path src = g_root / u8("源");
+    writeFile(src / u8("a.txt"), "a");
+
+    backup::Report r = backup::mirror(str(g_root / u8("不存在")), str(g_root / u8("备份2")));
+    check(!r.ok && contains(r.error, "不存在"), "数据目录不存在时报错");
+    r = backup::mirror("", str(g_root / u8("备份2")));
+    check(!r.ok && !r.error.empty(), "空路径报错");
+    r = backup::mirror(str(src), str(src));
+    check(!r.ok && contains(r.error, "包含"), "备份目录与数据目录相同时拒绝");
+    r = backup::mirror(str(src), str(src / u8("备份")));
+    check(!r.ok && contains(r.error, "包含"), "备份目录在数据目录里面时拒绝");
+    std::error_code ec;
+    check(!fs::exists(src / u8("备份"), ec), "拒绝时不创建备份目录");
+    r = backup::mirror(str(src / u8("..") / u8("源")), str(src / u8("x")));
+    check(!r.ok && contains(r.error, "包含"), "带“..”的路径按规范化后判断");
+    r = backup::mirror(str(src), str(g_root));
+    check(!r.ok && contains(r.error, "包含"), "数据目录在备份目录里面时拒绝");
+    writeFile(g_root / u8("是文件"), "x");
+    r = backup::mirror(str(src), str(g_root / u8("是文件")));
+    check(!r.ok && contains(r.error, "不是目录"), "备份目录是已有文件时报错");
+    r = backup::mirror(str(g_root / u8("是文件")), str(g_root / u8("备份3")));
+    check(!r.ok && contains(r.error, "不是目录"), "数据目录是文件时报错");
+
+    // 目标位置被同名目录占着：该文件失败，其他文件照常
+    const fs::path dst = g_root / u8("备份4");
+    writeFile(src / u8("b.txt"), "b");
+    fs::create_directories(dst / u8("a.txt") / u8("占位"), ec);
+    r = backup::mirror(str(src), str(dst));
+    check(!r.ok && r.failed == 1 && r.copied == 1, "单个文件失败不影响其他文件");
+    check(r.failures.size() == 1 && contains(r.failures[0], "a.txt"), "失败明细写明相对路径");
+    check(readFile(dst / u8("b.txt")) == "b", "其他文件已备份");
+
+    backup::Options opt;
+    opt.maxFailureDetails = 0;
+    r = backup::mirror(str(src), str(dst), opt);
+    check(r.failed == 1 && r.failures.empty(), "失败明细条数受上限控制，计数不受影响");
+}
+
+void testSymlink()
+{
+    std::printf("[符号链接]\n");
+    const fs::path src = g_root / u8("链接源");
+    writeFile(src / u8("real.txt"), "real");
+    std::error_code ec;
+    fs::create_symlink(src / u8("real.txt"), src / u8("link.txt"), ec);
+    if (ec) {
+        std::printf("  （本系统不能建符号链接：%s，跳过）\n", ec.message().c_str());
+        return;
+    }
+    fs::create_directory_symlink(g_root, src / u8("loop"), ec);
+    const backup::Report r = backup::mirror(str(src), str(g_root / u8("链接备份")));
+    check(r.ok && r.copied == 1, "只复制普通文件");
+    check(r.ignored >= 1, "符号链接计入 ignored");
+    check(!fs::exists(g_root / u8("链接备份") / u8("loop"), ec), "不跟随目录符号链接");
+}
+
+void testTimer()
+{
+    std::printf("[定时器]\n");
+    backup::Timer off;
+    check(!off.poll(1000000), "间隔为 0 时关闭");
+    check(off.nextDueMs() == 0, "关闭时没有下次时间");
+
+    backup::Timer t(60000);
+    t.start(1000);
+    check(!t.poll(60999), "不到间隔不触发");
+    check(t.nextDueMs() == 61000, "下次时间正确");
+    check(t.poll(61000), "到间隔触发");
+    check(t.poll(70000), "没有 markDone 时一直提示");
+    t.markDone(70000);
+    check(!t.poll(70001), "完成后重新计时");
+    check(t.poll(130000), "下一个间隔触发");
+    t.markDone(130000);
+    check(!t.poll(5000), "时钟回拨不触发");
+    check(!t.poll(64999), "回拨后按新时间计时");
+    check(t.poll(65000), "回拨后满一个间隔触发");
+    t.setInterval(-5, 0);
+    check(t.interval() == 0 && !t.poll(1000000000), "负间隔视为关闭");
+    t.setInterval(1000, 500);
+    check(!t.poll(1499) && t.poll(1500), "改间隔后从设置时刻重新计时");
+}
+
+} // namespace
+
+int main()
+{
+    std::error_code ec;
+    g_root = fs::temp_directory_path() / u8("crds_备份测试");
+    makeAllWritable(g_root);
+    fs::remove_all(g_root, ec);
+    ec.clear();
+    fs::create_directories(g_root, ec);
+    if (ec) {
+        std::printf("无法创建临时目录：%s\n", ec.message().c_str());
+        return 1;
+    }
+
+    testFirstAndIncremental();
+    testErrors();
+    testSymlink();
+    testTimer();
+
+    makeAllWritable(g_root);
+    fs::remove_all(g_root, ec);
+    std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}
