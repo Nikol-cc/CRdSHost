@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 
@@ -351,6 +352,17 @@ double decodeNumber(const unsigned char *q, DataType t)
     }
 }
 
+// 把 UTF-8 路径转成 std::filesystem::path。Windows 上窄字符 fstream 按系统代码页（GBK 等）解释路径，
+// 中文路径会打不开或建出乱码文件名；转成 path 后由标准库用宽字符 API 打开（与 Xlsx.cpp 的做法相同）
+std::filesystem::path utf8ToPath(const std::string &utf8Path)
+{
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(reinterpret_cast<const char8_t *>(utf8Path.c_str()));
+#else
+    return std::filesystem::u8path(utf8Path);
+#endif
+}
+
 void setErr(std::string *err, const std::string &msg)
 {
     if (err)
@@ -470,7 +482,7 @@ bool Writer::open(const std::string &path, std::string *err)
         setErr(err, "TDMS 写入器只支持小端主机");
         return false;
     }
-    m_out.open(path, std::ios::binary | std::ios::trunc);
+    m_out.open(utf8ToPath(path), std::ios::binary | std::ios::trunc);
     if (!m_out.is_open()) {
         setErr(err, "无法创建 TDMS 文件：" + path);
         return false;
@@ -982,7 +994,7 @@ private:
 bool readFile(const std::string &path, File *out, std::string *err)
 {
     *out = File();
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(utf8ToPath(path), std::ios::binary);
     if (!in.is_open()) {
         setErr(err, "无法打开 TDMS 文件：" + path);
         return false;
@@ -1077,3 +1089,4 @@ bool readFile(const std::string &path, File *out, std::string *err)
 
 } // namespace tdms
 } // namespace crds
+

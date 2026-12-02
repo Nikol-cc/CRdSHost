@@ -1,7 +1,7 @@
 # TDMS 文件读写（S2.4a）
 
 代码：`crds/src/engine/Tdms.{h,cpp}`（命名空间 `crds::tdms`），纯 C++17，不依赖 Qt 和 NI 库。
-测试：`crds/tests/tdms_tests.cpp`（`ctest` 里的 `crds_tdms_tests`）。
+测试：`crds/tests/tdms_tests.cpp`（`ctest` 里的 `crds_tdms_tests`）；中文路径：`crds/tests/tdms_path_tests.cpp`（`crds_tdms_path_tests`）。
 规格书 3.8-1 要求原始波形存 TDMS；方案 004 第 5 节决定按 NI 公开的文件格式自写读写器。
 
 ## 1. 文件布局
@@ -38,6 +38,7 @@ w.writeSegment({{"raw", "signal", crds::tdms::DataType::Float, sig.data(), sig.s
 w.close();
 ```
 
+- 文件路径是 **UTF-8**（`Writer::open`、`readFile` 相同）：内部转成 `std::filesystem::path` 再打开，Windows 下中文目录和文件名可用（#50）。Qt 界面里用 `QString::toUtf8()` 传入，不要用 `toLocal8Bit()`
 - 每次 `writeSegment` 写一个完整的段，段头里的长度一次写对，写完立即 `flush`；程序崩溃最多丢正在写的那一段
 - 第一段写根、组、通道三级对象；之后通道列表、类型、个数与上一段相同且没有待写属性时，只写原始数据（ToC 只有 `0x08`），每条波形只多 28 字节开销
 - 属性用 `setFileProperty / setGroupProperty / setChannelProperty` 设置，在下一段写入；`close()` 时还没写的属性补一个只有元数据的段
@@ -63,6 +64,7 @@ if (!crds::tdms::readFile("run.tdms", &f, &err)) { /* err 说明原因 */ }
 const crds::tdms::Channel *c = f.channel("raw", "signal");  // c->data 为 double
 ```
 
+- 路径为 UTF-8，Windows 下中文路径可用；打不开时错误信息里是 UTF-8 原路径
 - 支持：新对象列表和增量元数据、“与上一段相同”索引、无数据对象、交错 / 非交错、一段内多块、版本 4712 / 4713
 - 数值通道统一转成 `double` 返回（int64 / uint64 超过 2⁵³ 会丢精度）
 - 最后一段不完整（写入时断电，或段长为 `0xFFFFFFFFFFFFFFFF`）：读出其中完整的数据块，`File::truncated = true`

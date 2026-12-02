@@ -81,7 +81,7 @@ public:
     Writer(const Writer &) = delete;
     Writer &operator=(const Writer &) = delete;
 
-    // 新建文件（已存在则覆盖）
+    // 新建文件（已存在则覆盖）。path 为 UTF-8，Windows 下中文路径可用
     bool open(const std::string &path, std::string *err);
     void close();
     bool isOpen() const { return m_out.is_open(); }
@@ -163,7 +163,7 @@ struct File {
 // 避免每段都精确 reserve 导致反复重新分配、读取开销随段数二次增长
 void reserveForAppend(std::vector<double> &v, size_t add);
 
-// 读整个文件。失败返回 false 并写 err（out 内容不可用）
+// 读整个文件。path 为 UTF-8，Windows 下中文路径可用。失败返回 false 并写 err（out 内容不可用）
 bool readFile(const std::string &path, File *out, std::string *err);
 
 } // namespace tdms
