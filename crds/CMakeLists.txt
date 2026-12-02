@@ -82,6 +82,14 @@ if(CRDS_BUILD_TESTS)
     endif()
     add_test(NAME crds_tdms_tests COMMAND crds_tdms_tests)
 
+    # TDMS 读写器的 UTF-8 路径：中文目录 / 文件名的读写、错误信息、批量分析导入（#50，回归价值在 Windows）
+    add_executable(crds_tdms_path_tests tests/tdms_path_tests.cpp)
+    target_link_libraries(crds_tdms_path_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_tdms_path_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_tdms_path_tests COMMAND crds_tdms_path_tests)
+
     # Voigt 线型与拟合、谱线拼接、积分面积浓度（S2.5a）
     add_executable(crds_voigt_tests tests/voigt_tests.cpp)
     target_link_libraries(crds_voigt_tests PRIVATE crds_core)

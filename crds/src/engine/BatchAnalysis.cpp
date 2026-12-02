@@ -299,9 +299,6 @@ bool loadTdmsWaveforms(const std::string &path, const BatchParams &p, LoadedWave
     tdms::File f;
     std::string e;
     if (!tdms::readFile(path, &f, &e)) {
-        const bool nonAscii = std::any_of(path.begin(), path.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
-        if (nonAscii && e.find("无法打开") != std::string::npos)
-            e += "（TDMS 读取器暂不支持含中文等非 ASCII 字符的路径，请把文件放到英文路径下）";
         setErr(err, "读取 TDMS 失败：" + e);
         return false;
     }
@@ -937,3 +934,4 @@ bool exportXlsx(const BatchResult &r, const BatchParams &p, const std::string &u
 
 } // namespace batch
 } // namespace crds
+
