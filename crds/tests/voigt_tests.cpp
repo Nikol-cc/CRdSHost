@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -441,6 +442,65 @@ void testFitGammaLAtBound()
     }
 }
 
+// 回归（PR #36 Windows CI 第 2 次）：无噪声纯高斯线拟合到残差只剩舍入误差后，不能耗尽迭代次数。
+// Windows 日志：迭代 100 次，γL=3.0e-23，rss=1.4e-44，optimality=0，报“达到迭代上限”。
+// 原因：残差已到舍入误差量级，但 γL 在 1e-22 量级上逐步减小，rss 每步的相对降幅仍很大，
+// 永远达不到“相对变化 < tolerance”。修复：rss ≤ 1e-24·数据离差平方和时直接判为收敛。
+// 舍入路径因平台而异，所以用多组中心 / 线宽 / 基线 / γL 初值，并对数据做 0～2 ulp 的确定性扰动，
+// 覆盖到各平台可能落入的情形（修复前在 Linux GCC 上 864 组中有 12 组失败，签名与 Windows 日志一致）
+void testFitNoiselessRoundoff()
+{
+    std::printf("无噪声纯高斯：残差到舍入误差量级即收敛\n");
+    int total = 0, fails = 0, maxIt = 0;
+    double worstArea = 0.0;
+    for (int pert = 0; pert < 8; ++pert) {
+        for (double c : {0.1, -0.03, 0.0, 0.27}) {
+            for (double gD : {0.15, 0.07, 0.2}) {
+                for (int bl = 0; bl < 3; ++bl) {
+                    for (double l0 : {-1.0, 0.0, 0.01}) {
+                        std::vector<double> nu, y;
+                        uint64_t st = static_cast<uint64_t>(pert) * 7919u + 1u;
+                        for (int i = 0; i < 301; ++i) {
+                            const double v = -1.0 + 2.0 * i / 300;
+                            double yy = profile(v, c, gD, 0.0) + (bl != 0 ? 0.2 : 0.0);
+                            if (pert != 0) {
+                                st = st * 6364136223846793005ULL + 1442695040888963407ULL;
+                                const int k = static_cast<int>((st >> 33) % 5u) - 2;
+                                for (int j = 0; j < std::abs(k); ++j)
+                                    yy = std::nextafter(yy, k > 0 ? 1e9 : -1e9);
+                            }
+                            nu.push_back(v);
+                            y.push_back(yy);
+                        }
+                        VoigtFitOptions o;
+                        o.baseline = bl == 0 ? Baseline::None : (bl == 1 ? Baseline::Constant : Baseline::Linear);
+                        o.gammaL = l0;
+                        const VoigtFitResult r = fitVoigt(nu.data(), y.data(), 301, o);
+                        ++total;
+                        if (!r.ok) {
+                            if (fails < 3)
+                                std::printf("  扰动 %d ν0 %g γD %g 基线 %d γL0 %g：%s，迭代 %d 次，γL=%.3e，rss=%.3e\n",
+                                            pert, c, gD, bl, l0, r.why.c_str(), r.iterations, r.gammaL, r.rss);
+                            ++fails;
+                            continue;
+                        }
+                        maxIt = std::max(maxIt, r.iterations);
+                        worstArea = std::max(worstArea, std::fabs(r.area - 1.0));
+                        CHECK(r.converged);
+                        CHECK(r.gammaL >= 0.0 && r.gammaL < 1e-6);
+                        CHECK(std::fabs(r.center - c) < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("  %d 组：失败 %d，最多迭代 %d 次，面积最大偏差 %.2e\n", total, fails, maxIt, worstArea);
+    CHECK(total == 864);
+    CHECK(fails == 0);
+    CHECK(maxIt <= 40);
+    CHECK(worstArea < 1e-6);
+}
+
 void testStitch()
 {
     std::printf("多周期谱线拼接\n");
@@ -555,6 +615,7 @@ int main()
     testFitBadInput();
     testFitStagnation();
     testFitGammaLAtBound();
+    testFitNoiselessRoundoff();
     testStitch();
     testEndToEnd();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
