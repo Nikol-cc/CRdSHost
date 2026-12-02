@@ -349,30 +349,61 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
             for (int b = 0; b < a; ++b)
                 JTJ[a][b] = JTJ[b][a];
     };
-    // 收敛度量：在当前点做一步完整的 Gauss–Newton，线性模型预测还能让残差平方和下降的比例
-    // Jᵀr·(JᵀJ)⁻¹Jᵀr / rss；真正的极小值处为 0，阻尼过大或约束造成的停滞处仍然很大。
-    // γL 贴在下界 0 且梯度指向负方向时，该约束是起作用的，不参与计算
+    // γL 在自由参数中的下标（不自由时为 -1）
+    int gl = -1;
+    for (int a = 0; a < m; ++a)
+        if (idx[a] == kGL)
+            gl = a;
+    // 解二次模型的一步 A·d = g（A 为 JᵀJ，可带阻尼），并满足 γL + dγL ≥ 0：
+    // 无约束的解会让 γL 变负时，γL 这一分量固定为走到 0（dγL = −γL），其余参数在此条件下重新求解。
+    // 不能先解再把 γL 投影到 0：那样其余参数的步长是按 γL 继续下降算的，投影后步子变差，
+    // 在 γL = 0 的边界上来回锯齿、收敛极慢（PR #36：纯高斯线在 Windows 上因此达不到收敛判据）
+    auto boundedStep = [&](const double A[kMaxParams][kMaxParams], const double g[kMaxParams], double d[kMaxParams]) {
+        double M[kMaxParams][kMaxParams], b[kMaxParams];
+        for (int r = 0; r < m; ++r) {
+            for (int c = 0; c < m; ++c)
+                M[r][c] = A[r][c];
+            b[r] = g[r];
+            d[r] = 0.0;
+        }
+        if (!solve(M, b, m, d))
+            return false;
+        if (gl < 0 || !(p[kGL] + d[gl] < 0.0))
+            return true;
+        const double dgl = -p[kGL];
+        int sub[kMaxParams];
+        int k = 0;
+        for (int a = 0; a < m; ++a)
+            if (a != gl)
+                sub[k++] = a;
+        double x[kMaxParams] = {};
+        for (int r = 0; r < k; ++r) {
+            for (int c = 0; c < k; ++c)
+                M[r][c] = A[sub[r]][sub[c]];
+            b[r] = g[sub[r]] - A[sub[r]][gl] * dgl;
+        }
+        if (!solve(M, b, k, x))
+            return false;
+        for (int r = 0; r < k; ++r)
+            d[sub[r]] = x[r];
+        d[gl] = dgl;
+        return true;
+    };
+    // 收敛度量：在当前点做一步完整的 Gauss–Newton（满足 γL ≥ 0），线性模型预测还能让残差平方和
+    // 下降的比例 (2dᵀJᵀr − dᵀJᵀJd) / rss；真正的极小值处为 0（γL 贴在 0 且还想往负方向走时，
+    // 该约束起作用，γL 固定在 0 后其余参数已是最优，同样为 0），阻尼过大造成的停滞处仍然很大
     auto optimalityOf = [&](const double JTJ[kMaxParams][kMaxParams], const double JTr[kMaxParams], double rssNow) {
         if (!(rssNow > 1e-24 * tss))
             return 0.0;
-        int sub[kMaxParams];
-        int k = 0;
-        for (int a = 0; a < m; ++a) {
-            if (idx[a] == kGL && p[kGL] <= 0.0 && JTr[a] <= 0.0)
-                continue;
-            sub[k++] = a;
-        }
-        double M[kMaxParams][kMaxParams], g[kMaxParams], d[kMaxParams] = {};
-        for (int r = 0; r < k; ++r) {
-            for (int c = 0; c < k; ++c)
-                M[r][c] = JTJ[sub[r]][sub[c]];
-            g[r] = JTr[sub[r]];
-        }
-        if (!solve(M, g, k, d))
+        double d[kMaxParams] = {};
+        if (!boundedStep(JTJ, JTr, d))
             return std::numeric_limits<double>::infinity();
         double pred = 0.0;
-        for (int r = 0; r < k; ++r)
-            pred += JTr[sub[r]] * d[r];
+        for (int r = 0; r < m; ++r) {
+            pred += 2.0 * d[r] * JTr[r];
+            for (int c = 0; c < m; ++c)
+                pred -= d[r] * JTJ[r][c] * d[c];
+        }
         return std::max(0.0, pred) / rssNow;
     };
 
@@ -395,14 +426,13 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
         bool improved = false;
         double newRss = rss;
         for (int tries = 0; tries < 16; ++tries) {
-            double M[kMaxParams][kMaxParams], g[kMaxParams], d[kMaxParams] = {};
+            double M[kMaxParams][kMaxParams], d[kMaxParams] = {};
             for (int a = 0; a < m; ++a) {
                 for (int b = 0; b < m; ++b)
                     M[a][b] = JTJ[a][b];
                 M[a][a] += lambda * std::max(JTJ[a][a], 1e-300);
-                g[a] = JTr[a];
             }
-            if (!solve(M, g, m, d)) {
+            if (!boundedStep(M, JTr, d)) {
                 lambda *= 10.0;
                 continue;
             }
@@ -414,7 +444,7 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
             // 不能直接拒绝越界的步：那样只会不断加大阻尼，步长趋于 0 后被误判为收敛
             if (freeP[kGD] && cand[kGD] < 0.1 * p[kGD])
                 cand[kGD] = 0.1 * p[kGD];
-            // 约束：γL ≥ 0（投影到 0）
+            // 约束 γL ≥ 0 已在 boundedStep 里处理；这里只防舍入造成的负零头
             if (freeP[kGL] && cand[kGL] < 0.0)
                 cand[kGL] = 0.0;
             bool bad = !(cand[kGD] > 0.0);
