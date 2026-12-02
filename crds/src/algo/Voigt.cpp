@@ -392,8 +392,13 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
     // 收敛度量：在当前点做一步完整的 Gauss–Newton（满足 γL ≥ 0），线性模型预测还能让残差平方和
     // 下降的比例 (2dᵀJᵀr − dᵀJᵀJd) / rss；真正的极小值处为 0（γL 贴在 0 且还想往负方向走时，
     // 该约束起作用，γL 固定在 0 后其余参数已是最优，同样为 0），阻尼过大造成的停滞处仍然很大
+    // 残差平方和已到舍入误差量级（不超过数据离差平方和的 1e-24，即残差约为数据幅度的 1e-12）：
+    // 模型已与数据吻合到浮点精度，本身就是收敛。这时相对变化 (rss − newRss)/rss 只是舍入噪声，
+    // 可能每步都“降一大截”（例如 γL 在 1e-22 量级上逐步减小），永远达不到“相对变化 < tolerance”，
+    // 必须单独判定（PR #36：无噪声纯高斯线在 Windows 上因此耗尽迭代次数）
+    auto negligible = [&](double rssNow) { return !(rssNow > 1e-24 * tss); };
     auto optimalityOf = [&](const double JTJ[kMaxParams][kMaxParams], const double JTr[kMaxParams], double rssNow) {
-        if (!(rssNow > 1e-24 * tss))
+        if (negligible(rssNow))
             return 0.0;
         double d[kMaxParams] = {};
         if (!boundedStep(JTJ, JTr, d))
@@ -414,6 +419,10 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
     bool smallChange = false;  // 上一步残差相对变化已小于 tolerance
     bool stalled = false;      // 任何阻尼下都无法再降低残差
     for (; it < opt.maxIterations; ++it) {
+        if (negligible(rss)) {
+            converged = true;
+            break;
+        }
         double JTJ[kMaxParams][kMaxParams];
         double JTr[kMaxParams];
         buildNormal(JTJ, JTr);
@@ -472,11 +481,14 @@ VoigtFitResult fitVoigt(const double *nu, const double *y, int n, const VoigtFit
         smallChange = rel < opt.tolerance;
     }
 
-    // 结束点的收敛度量；停滞或最后一步变化已很小时，预测可下降比例足够小才算收敛
+    // 结束点的收敛度量；停滞或最后一步变化已很小时，预测可下降比例足够小才算收敛；
+    // 最后一步把残差降到舍入误差量级（循环在下一轮判定前结束）同样算收敛
     double JTJ[kMaxParams][kMaxParams];
     double JTr[kMaxParams];
     buildNormal(JTJ, JTr);
     res.optimality = optimalityOf(JTJ, JTr, rss);
+    if (!converged && negligible(rss))
+        converged = true;
     if (!converged && (stalled || smallChange))
         converged = res.optimality <= opt.optimalityTolerance;
 
