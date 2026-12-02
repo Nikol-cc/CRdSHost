@@ -34,6 +34,10 @@ constexpr bool32 Val_GroupByScanNumber = 1;  // 交错存放：s0c0 s0c1 s1c0 �
 constexpr int32 Err_SamplesNotYetAvailable = -200284;  // 读超时：等不到触发 / 数据
 constexpr int32 Err_SamplesNoLongerAvailable = -200279; // 板载缓冲溢出，数据被覆盖
 constexpr int32 Err_DeviceNotAvailable = -201003;       // 设备无法访问（掉线、被拔出）
+// 驱动安装问题：nicaiu.dll 能加载，但它依赖的 NI-DAQmx 组件缺失或版本不对
+// （NI 说明：-200090 “Shared library was not found”，-200091 “Shared library version installed is incorrect”）
+constexpr int32 Err_SharedLibraryNotFound = -200090;
+constexpr int32 Err_SharedLibraryVersionIncorrect = -200091;
 
 // 函数表：真实现指向 NI 驱动库里的函数，测试里指向假实现
 struct Api {
@@ -87,8 +91,11 @@ private:
     std::string m_path;
 };
 
-// 取驱动的扩展错误说明；api 不完整时返回错误码文本
+// 取驱动的扩展错误说明，并附上已知错误码的中文说明和处理建议（errorHint）；api 不完整时只有错误码文本
 std::string errorText(const Api &api, int32 code);
+
+// 已知错误码的中文说明和处理建议；未知错误码返回空字符串
+std::string errorHint(int32 code);
 
 // 是否属于“设备掉线 / 不可访问”一类错误（按 NI-DAQmx 错误码；现场遇到新的掉线码再补）
 bool isDeviceLostError(int32 code);

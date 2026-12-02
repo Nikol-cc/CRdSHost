@@ -73,7 +73,10 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     m_devSerial->setPlaceholderText(u("空 = 第一张卡；如 0x1A2B3C4D"));
     m_devSerial->setToolTip(u("按 NI MAX 显示的十六进制序列号填写，建议加 0x 前缀"));
     m_fields.insert(QStringLiteral("dev.serial"), m_devSerial);
+    // 只对 NI 卡有意义：选“仿真卡”时禁用，避免在没装或没装全 NI-DAQmx 的电脑上点出驱动报错
     auto *findDev = new QPushButton(u("查找设备"));
+    findDev->setToolTip(u("列出本机 NI-DAQmx 设备的型号和序列号（需要已安装 NI-DAQmx 驱动；仅 NI 卡可用）"));
+    m_findDev = findDev;
     auto *serialRow = new QHBoxLayout;
     serialRow->addWidget(m_devSerial, 1);
     serialRow->addWidget(findDev);
@@ -221,6 +224,7 @@ void ParamPage::updateDeviceWidgets()
 {
     const bool ni = m_devKind->currentIndex() == 1;
     m_devSerial->setEnabled(ni);
+    m_findDev->setEnabled(ni);
     m_devTtlWave->setEnabled(ni);
 }
 

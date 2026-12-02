@@ -60,6 +60,8 @@ public:
 
 private:
     std::shared_ptr<const daqmx::Api> daqmxApi(const std::string &library, std::string *err);
+    // 驱动库已加载时返回“（已加载的驱动库：路径）”，附在枚举 / 打开失败的错误信息后；测试函数表时为空
+    std::string loadedLibraryNote() const;
 
     std::shared_ptr<const daqmx::Api> m_testApi;
     std::shared_ptr<daqmx::Library> m_lib;

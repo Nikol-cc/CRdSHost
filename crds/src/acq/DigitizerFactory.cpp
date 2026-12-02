@@ -133,6 +133,13 @@ std::shared_ptr<const daqmx::Api> DigitizerFactory::daqmxApi(const std::string &
     return std::shared_ptr<const daqmx::Api>(m_lib, &m_lib->api());
 }
 
+std::string DigitizerFactory::loadedLibraryNote() const
+{
+    if (m_testApi || !m_lib || !m_lib->loaded())
+        return std::string();
+    return "\n（已加载的驱动库：" + m_lib->loadedPath() + "）";
+}
+
 std::vector<DaqmxDigitizer::DeviceInfo> DigitizerFactory::listDaqmxDevices(const std::string &library,
                                                                            std::string *err)
 {
@@ -147,7 +154,7 @@ std::vector<DaqmxDigitizer::DeviceInfo> DigitizerFactory::listDaqmxDevices(const
     std::string e;
     auto devs = DaqmxDigitizer::listDevices(*api, &e);
     if (!e.empty() && err)
-        *err = e;
+        *err = e + loadedLibraryNote();  // 驱动库能加载但枚举失败时，写明加载的是哪个库，便于排查安装问题
     return devs;
 }
 
@@ -155,6 +162,7 @@ std::unique_ptr<IDigitizer> DigitizerFactory::create(const DigitizerChoice &choi
 {
     switch (choice.kind) {
     case DigitizerKind::Sim: {
+        // 仿真卡不加载、不调用 NI-DAQmx 驱动：驱动缺失或安装不完整都不影响仿真卡
         auto sim = std::make_unique<SimDigitizer>();
         sim->open(choice.serial, nullptr);
         return sim;
@@ -164,8 +172,11 @@ std::unique_ptr<IDigitizer> DigitizerFactory::create(const DigitizerChoice &choi
         if (!api)
             return nullptr;
         auto d = std::make_unique<OwningDaqmxDigitizer>(std::move(api), choice.daqmx);
-        if (!d->open(choice.serial, err))
+        if (!d->open(choice.serial, err)) {
+            if (err && !err->empty())
+                *err += loadedLibraryNote();
             return nullptr;
+        }
         return d;
     }
     }

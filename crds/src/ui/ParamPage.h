@@ -15,6 +15,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLineEdit;
+class QPushButton;
 class QSpinBox;
 
 class ParamPage : public QWidget {
@@ -61,12 +62,13 @@ private:
 
     void saveTemplate();
     void loadTemplate();
-    void updateDeviceWidgets();  // 仿真卡时禁用序列号等 NI 专用控件
+    void updateDeviceWidgets();  // 仿真卡时禁用序列号、查找设备等 NI 专用控件
     QString manualTau0Key() const;  // 手动输入的 τ0 归属哪张采集卡
 
     QMap<QString, QWidget *> m_fields;
     QComboBox *m_devKind = nullptr;
     QLineEdit *m_devSerial = nullptr;
+    QPushButton *m_findDev = nullptr;  // “查找设备”：仅 NI 卡可用
     QCheckBox *m_devTtlWave = nullptr;
     QComboBox *m_edge = nullptr;
     QDoubleSpinBox *m_tau0 = nullptr;

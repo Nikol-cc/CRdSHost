@@ -152,6 +152,22 @@ void Library::unload()
     m_path.clear();
 }
 
+std::string errorHint(int32 code)
+{
+    switch (code) {
+    case Err_SharedLibraryNotFound:
+        return "说明：NI-DAQmx 驱动安装不完整——驱动库（Windows 为 nicaiu.dll）能加载，但它依赖的 NI-DAQmx "
+               "组件找不到（常见于只装了 NI MAX 或其他 NI 软件带的运行时、DAQmx 组件被删除、安装中断）。\n"
+               "处理：用 NI Package Manager 修复或重新安装 NI-DAQmx，装好后先在 NI MAX 里确认能看到设备；"
+               "没有 NI 采集卡时请把类型选为“仿真卡”";
+    case Err_SharedLibraryVersionIncorrect:
+        return "说明：NI-DAQmx 组件版本不一致（可能装过多个版本或升级中断）。\n"
+               "处理：用 NI Package Manager 修复或重新安装 NI-DAQmx";
+    default:
+        return std::string();
+    }
+}
+
 std::string errorText(const Api &api, int32 code)
 {
     std::ostringstream os;
@@ -159,9 +175,13 @@ std::string errorText(const Api &api, int32 code)
     if (api.GetExtendedErrorInfo) {
         char buf[2048] = {};
         api.GetExtendedErrorInfo(buf, sizeof buf);
+        buf[sizeof buf - 1] = '\0';
         if (buf[0])
             os << "：" << buf;
     }
+    const std::string hint = errorHint(code);
+    if (!hint.empty())
+        os << "\n" << hint;
     return os.str();
 }
 
