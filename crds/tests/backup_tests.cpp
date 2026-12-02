@@ -237,6 +237,80 @@ void testSymlink()
     check(!fs::exists(g_root / u8("链接备份") / u8("loop"), ec), "不跟随目录符号链接");
 }
 
+// 回归（Codex P1）：备份目录里的子目录是指向外部的符号链接时，不能顺着链接写到备份目录之外
+void testDestinationSymlink()
+{
+    std::printf("[备份目录中的符号链接]\n");
+    const fs::path src = g_root / u8("目标链接源");
+    const fs::path dst = g_root / u8("目标链接备份");
+    const fs::path outside = g_root / u8("备份目录之外");
+    writeFile(src / u8("sub") / u8("a.txt"), "来自数据目录");
+    writeFile(src / u8("sub") / u8("深") / u8("c.txt"), "深层");
+    writeFile(src / u8("b.txt"), "b 新内容");
+    writeFile(src / u8("ok.txt"), "ok");
+    writeFile(outside / u8("a.txt"), "外部数据");
+    writeFile(outside / u8("b.txt"), "外部 b");
+    std::error_code ec;
+    fs::create_directories(dst, ec);
+    fs::create_directory_symlink(outside, dst / u8("sub"), ec);
+    if (ec) {
+        std::printf("  （本系统不能建符号链接：%s，跳过）\n", ec.message().c_str());
+        return;
+    }
+    fs::create_symlink(outside / u8("b.txt"), dst / u8("b.txt"), ec);
+    const bool fileLink = !ec;
+
+    const backup::Report r = backup::mirror(str(src), str(dst));
+    check(!r.ok && r.error.empty(), "子目录是符号链接时报告不成功（不是准备失败）");
+    check(r.failed == 2, "符号链接子目录下的 2 个文件都失败");
+    check(readFile(outside / u8("a.txt")) == "外部数据", "链接指向的外部文件没有被覆盖");
+    check(!fs::exists(outside / u8("深"), ec), "没有在外部目录里建子目录");
+    bool mentioned = false;
+    for (const std::string &f : r.failures)
+        mentioned = mentioned || (contains(f, "sub") && contains(f, "符号链接"));
+    check(mentioned, "失败明细写明是哪一级符号链接");
+    check(readFile(dst / u8("ok.txt")) == "ok", "其他文件照常备份");
+    check(fs::is_symlink(fs::symlink_status(dst / u8("sub"), ec)), "不删除备份目录里已有的符号链接");
+    if (fileLink) {
+        check(readFile(outside / u8("b.txt")) == "外部 b", "目标文件本身是符号链接时，不写到链接指向的文件");
+        check(fs::is_regular_file(fs::symlink_status(dst / u8("b.txt"), ec)) && readFile(dst / u8("b.txt")) == "b 新内容",
+              "目标文件位置的符号链接被替换为备份文件");
+    }
+}
+
+// 回归（Codex P2）：无权读取的子目录不能静默跳过
+void testUnreadableDir()
+{
+    std::printf("[无权读取的子目录]\n");
+    const fs::path src = g_root / u8("权限源");
+    const fs::path dst = g_root / u8("权限备份");
+    const fs::path locked = src / u8("锁定");
+    writeFile(locked / u8("data.txt"), "看不到");
+    writeFile(src / u8("可读") / u8("x.txt"), "x");
+    writeFile(src / u8("y.txt"), "y");
+    std::error_code ec;
+    fs::permissions(locked, fs::perms::none, fs::perm_options::replace, ec);
+    bool blocked = !ec;
+    if (blocked) {
+        std::error_code ec2;
+        fs::directory_iterator probe(locked, ec2);
+        blocked = static_cast<bool>(ec2);  // 管理员 / root 或 Windows 下仍能读，跳过
+    }
+    if (!blocked) {
+        std::printf("  （当前用户仍能读取无权限目录，跳过）\n");
+        fs::permissions(locked, fs::perms::owner_all, fs::perm_options::replace, ec);
+        return;
+    }
+    const backup::Report r = backup::mirror(str(src), str(dst));
+    fs::permissions(locked, fs::perms::owner_all, fs::perm_options::replace, ec);
+    check(!r.ok && r.error.empty(), "有子目录读不了时报告不成功");
+    check(r.failed == 1, "读不了的子目录计入失败");
+    check(r.failures.size() == 1 && contains(r.failures[0], "锁定") && contains(r.failures[0], "无法读取目录"),
+          "失败明细写明是哪个目录");
+    check(r.copied == 2 && readFile(dst / u8("可读") / u8("x.txt")) == "x" && readFile(dst / u8("y.txt")) == "y",
+          "其他可读目录照常备份");
+}
+
 void testTimer()
 {
     std::printf("[定时器]\n");
@@ -281,6 +355,8 @@ int main()
     testFirstAndIncremental();
     testErrors();
     testSymlink();
+    testDestinationSymlink();
+    testUnreadableDir();
     testTimer();
 
     makeAllWritable(g_root);

@@ -233,6 +233,31 @@ void testOpticalLock()
     ev = t.takeEvents();
     check(ev.size() == 1 && contains(ev[0].message, "1 s"), "超时信息写明时长");
 
+    // 回归（Codex P2）：超时报警前的连续合格拟合不能用于恢复确认
+    Monitor g;
+    Config gc = lockConfig();
+    gc.lockBadFits = 100000;
+    gc.lockRecoverFits = 3;
+    g.setConfig(gc, 0);
+    g.setRunning(true, 0);
+    g.onFit(true, 60.0, 10);
+    g.onFit(true, 60.0, 20);
+    g.onFit(true, 60.0, 30);
+    for (int ms = 100; ms <= 1100; ms += 100) {
+        g.onRecord(ms);
+        g.tick(ms);
+    }
+    check(g.active(Kind::OpticalLock), "先有 3 次合格拟合、随后超时无合格拟合：报光路失锁");
+    g.takeEvents();
+    g.onFit(true, 60.0, 1150);
+    check(g.active(Kind::OpticalLock), "超时失锁后 1 次合格不恢复（报警前的合格拟合不计入）");
+    g.onFit(true, 60.0, 1160);
+    check(g.active(Kind::OpticalLock), "超时失锁后 2 次合格不恢复");
+    g.onFit(true, 60.0, 1170);
+    check(!g.active(Kind::OpticalLock), "超时失锁后连续 3 次合格恢复");
+    ev = g.takeEvents();
+    check(ev.size() == 1 && !ev[0].raised, "超时失锁恢复产生一条恢复事件");
+
     // 没有数据时归采集中断，不报光路失锁
     Monitor n;
     n.setConfig(lockConfig(), 0);
