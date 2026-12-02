@@ -1,6 +1,7 @@
 // Voigt 线型、Voigt 拟合、多周期谱线拼接、积分面积浓度（S2.5a）
 #include "algo/Voigt.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -214,6 +215,9 @@ void testFitNoiseless()
     CHECK(rg.ok);
     CHECK(nearRel(rg.area, 1.0, 1e-3));
     CHECK(rg.gammaL >= 0.0 && rg.gammaL < 2e-3);
+    if (!rg.ok)
+        std::printf("  纯高斯：%s，迭代 %d 次，γL=%.3e，rss=%.3e，optimality=%.3e\n", rg.why.c_str(), rg.iterations,
+                    rg.gammaL, rg.rss, rg.optimality);
 
     // 常数基线
     const Synth c = makeLine(301, -1.0, 1.0, 0.5, -0.05, 0.08, 0.1, 0.2, 0.0, 0.0, 3);
@@ -387,6 +391,56 @@ void testFitStagnation()
     }
 }
 
+// 回归（PR #36 Windows CI）：γL 收敛到下界 0 的谱线（纯高斯 + 微小噪声）
+// 修复前：LM 先解后把 γL 投影到 0，其余参数的步子是按 γL 继续下降算的，在边界上来回锯齿，
+// 残差每步只降一点点，既达不到“相对变化 < tolerance”，又不停滞，最后报“达到迭代上限”。
+// 无噪声数据在 GCC 上恰好拟合到残差为 0 而掩盖了问题，MSVC 舍入不同就失败
+void testFitGammaLAtBound()
+{
+    std::printf("γL 收敛到下界 0：纯高斯 + 微小噪声\n");
+    int fails = 0, maxIt = 0;
+    double worstArea = 0.0;
+    for (double noise : {1e-15, 1e-12, 3e-9, 3e-5}) {
+        for (int bl = 0; bl < 3; ++bl) {
+            for (double l0 : {-1.0, 0.0, 1e-8, 0.01, 0.05}) {
+                for (uint64_t seed = 1; seed <= 3; ++seed) {
+                    const double b0 = bl == 0 ? 0.0 : 0.2;
+                    const Synth s = makeLine(301, -1.0, 1.0, 1.0, 0.1, 0.15, 0.0, b0, 0.0, noise, 500 + seed);
+                    VoigtFitOptions o;
+                    o.baseline = bl == 0 ? Baseline::None : (bl == 1 ? Baseline::Constant : Baseline::Linear);
+                    o.gammaL = l0;
+                    const VoigtFitResult r = fitVoigt(s.nu.data(), s.y.data(), 301, o);
+                    if (!r.ok) {
+                        if (fails < 3)
+                            std::printf("  噪声 %g 基线 %d γL0 %g：%s，迭代 %d 次，optimality=%.3e\n", noise, bl, l0,
+                                        r.why.c_str(), r.iterations, r.optimality);
+                        ++fails;
+                        continue;
+                    }
+                    maxIt = std::max(maxIt, r.iterations);
+                    worstArea = std::max(worstArea, std::fabs(r.area - 1.0));
+                    CHECK(r.gammaL >= 0.0 && r.gammaL < 1e-3);
+                    CHECK(r.optimality <= o.optimalityTolerance);
+                }
+            }
+        }
+    }
+    std::printf("  180 组：失败 %d，最多迭代 %d 次，面积最大偏差 %.2e\n", fails, maxIt, worstArea);
+    CHECK(fails == 0);
+    CHECK(maxIt <= 40);
+    CHECK(worstArea < 1e-3);
+
+    // γL 起作用的下界不影响“停滞”判定：线宽初值大 100 倍仍必须报失败
+    {
+        const Synth s = makeLine(401, -1.0, 1.0, 1.0, 0.0, 0.01, 0.0, 0.0, 0.0, 1e-9, 9);
+        VoigtFitOptions o;
+        o.gammaD = 1.0;
+        o.gammaL = 0.0;
+        const VoigtFitResult r = fitVoigt(s.nu.data(), s.y.data(), 401, o);
+        CHECK(r.ok ? nearRel(r.area, 1.0, 1e-3) : !r.why.empty());
+    }
+}
+
 void testStitch()
 {
     std::printf("多周期谱线拼接\n");
@@ -500,6 +554,7 @@ int main()
     testFitNoisy();
     testFitBadInput();
     testFitStagnation();
+    testFitGammaLAtBound();
     testStitch();
     testEndToEnd();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
