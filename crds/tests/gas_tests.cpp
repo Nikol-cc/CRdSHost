@@ -407,6 +407,25 @@ void testLibraryParse()
         CHECK(!gas::loadLibrary(path, &back, &err));
         CHECK(contains(err, "气体库.json") && contains(err, "第 3 行"));
     }
+    // 序列化后超过读取上限（16 MiB）：返回错误，原文件不被覆盖（PR #39 审查 P2）
+    {
+        const gas::Library s = sampleLibrary();
+        CHECK(gas::saveLibrary(path, s, &err));
+        gas::Library big = s;
+        gas::Line tmpl = big.species[0].lines[0];
+        tmpl.note = std::string(400, 'x');
+        big.species[0].lines.reserve(50000);
+        for (int i = 0; i < 50000; ++i) {
+            tmpl.id = "N" + std::to_string(i);
+            big.species[0].lines.push_back(tmpl);
+        }
+        CHECK(gas::toJson(big).size() > 16u * 1024u * 1024u);
+        CHECK(!gas::saveLibrary(path, big, &err));
+        CHECK(contains(err, "16 MiB") && contains(err, "未保存"));
+        gas::Library back;
+        CHECK(gas::loadLibrary(path, &back, &err));
+        CHECK(back == s);
+    }
     // 无效的库不保存
     {
         gas::Library bad = sampleLibrary();

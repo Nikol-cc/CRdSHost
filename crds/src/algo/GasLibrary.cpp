@@ -491,10 +491,14 @@ bool saveLibrary(const std::string &path, const Library &lib, std::string *err)
     std::string why;
     if (!validateLibrary(lib, &why))
         return setErr(err, "标定库无效，未保存：" + why);
+    // 先序列化并检查大小，再以 trunc 打开目标文件：格式化输出（带缩进）比紧凑输入大得多，
+    // 超过读取上限时如果照常写入，原文件被覆盖、新文件又读不回来（PR #39 审查）
+    const std::string text = toJson(lib);
+    if (text.size() > kMaxFileBytes)
+        return setErr(err, "标定库序列化后超过 16 MiB，未保存（原文件保持不变）：" + path);
     std::ofstream out(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
     if (!out)
         return setErr(err, "无法写入标定库文件 " + path);
-    const std::string text = toJson(lib);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     out.close();
     if (!out)
