@@ -147,6 +147,17 @@ AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
 - **当前只是核心库能力，还没接入界面**（结果表 / 分析看板的“导出 Excel”在后续子任务里接）
 - 格式约定、上限和本机用 Excel / openpyxl / LibreOffice 核对的方法见 [`docs/xlsx.md`](docs/xlsx.md)；测试为 ctest 里的 `crds_xlsx_tests`
 
+## 外部辅助设备：辅助传感器与激光扫描（crds 核心库）
+
+`crds/src/acq/AuxDevices.{h,cpp}`（命名空间 `crds`）定义温压流速、气象等辅助测量和激光扫描电压、激光关断的接口，并给出仿真实现，纯 C++17，不依赖 Qt 和 NI 库：
+
+- `IAuxSensor`：按通道配置（名称、物理量、单位、换算系数、合理范围）读一次快照；设备掉线和单个通道读不到分开处理，读数超出合理范围标记“超范围”
+- 快照转成元数据键值对 `aux.<名称>`、`aux.<名称>.unit`、`aux.<名称>.status`，数值与区域设置无关，供录制、TDMS、Excel 使用
+- `ILaserControl`：扫描电压输出（超出硬件范围拒绝，失败时保持原值）和激光开关；`LaserScanner` 按点数在起止电压间步进，周期走完回到起点，按线性标定给出当前波数，输出失败即停止扫描
+- `SimAuxSensor` / `SimLaserControl`：仿真实现，种子可复现，可注入掉线、单通道失败、超范围读数
+- **当前只是核心库能力**：6363 AI/AO 实现（S2.9b）和引擎、界面接入（S2.9c）在后续子任务；真实接口和协议待需方确认
+- 接口、元数据键名、仿真模型和限制见 [`docs/aux-devices.md`](docs/aux-devices.md)；测试为 ctest 里的 `crds_aux_tests`
+
 ## 后续可以加的
 
 - 通道名称/单位/缩放系数的配置文件（随协议一起定）
