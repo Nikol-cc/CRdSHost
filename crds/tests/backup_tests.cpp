@@ -97,6 +97,17 @@ void ageFile(const fs::path &p, std::chrono::seconds by)
     fs::last_write_time(p, t - by, ec);
 }
 
+// 目录 dir（不递归）里名字带 “.crdsbak-part-” 的文件数（本次运行留下的临时文件）
+int tempFilesIn(const fs::path &dir)
+{
+    int n = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (contains(str(it->path().filename()), ".crdsbak-part-"))
+            ++n;
+    return n;
+}
+
 void testFirstAndIncremental()
 {
     std::printf("[首次镜像与增量]\n");
@@ -125,7 +136,7 @@ void testFirstAndIncremental()
     const auto td = fs::last_write_time(dst / u8("说明.txt"), ec);
     const auto diff = ts > td ? ts - td : td - ts;
     check(std::chrono::duration_cast<std::chrono::milliseconds>(diff).count() <= 2000, "备份保留源文件的修改时间");
-    check(!fs::exists(dst / u8("说明.txt.crdsbak-part"), ec), "不留临时文件");
+    check(tempFilesIn(dst) == 0 && tempFilesIn(dst / u8("2026-12-03") / u8("样品甲")) == 0, "不留临时文件");
 
     // 第二次：没有变化，全部跳过
     r = backup::mirror(str(src), str(dst));
@@ -162,20 +173,58 @@ void testFirstAndIncremental()
     check(r.ok && r.scanned == 3 && r.copied == 0, "源里删除文件后不报错");
     check(fs::exists(dst / u8("说明.txt"), ec), "源里删除的文件在备份里保留");
 
-    // 目标里有残留的临时文件（上次中断）：被覆盖，不影响结果
-    writeFile(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt.crdsbak-part"), "残留");
+    // 目标里已有和临时文件同名样式的文件（旧版本残留，或真实数据的备份）：不删除、不覆盖，照常备份
+    const fs::path yi = dst / u8("2026-12-03") / u8("样品乙");
+    writeFile(yi / u8("fit_130000.txt.crdsbak-part"), "残留");
+    writeFile(yi / u8("fit_130000.txt.crdsbak-part-0"), "残留 0");
     writeFile(src / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt"), "newer content");
     r = backup::mirror(str(src), str(dst));
-    check(r.ok && r.copied == 1, "有残留临时文件时照常备份");
-    check(!fs::exists(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt.crdsbak-part"), ec),
-          "残留临时文件被清理");
-    check(readFile(dst / u8("2026-12-03") / u8("样品乙") / u8("fit_130000.txt")) == "newer content",
-          "内容为最新");
+    check(r.ok && r.copied == 1, "目标里有同名样式的文件时照常备份");
+    check(readFile(yi / u8("fit_130000.txt.crdsbak-part")) == "残留"
+              && readFile(yi / u8("fit_130000.txt.crdsbak-part-0")) == "残留 0",
+          "已有的同名样式文件不被删除或覆盖");
+    check(tempFilesIn(yi) == 1, "本次没有留下新的临时文件");
+    check(readFile(yi / u8("fit_130000.txt")) == "newer content", "内容为最新");
 
     // 路径末尾带分隔符
     r = backup::mirror(str(src) + "/", str(dst) + "/");
     check(r.ok && r.copied == 0 && r.skipped == 3, "路径末尾带“/”时相对路径正确");
     check(!fs::exists(dst.parent_path() / u8("fit_120000.txt"), ec), "没有把文件写到备份目录外");
+}
+
+// 回归（Codex P2）：数据目录里同时有 a 和 a.crdsbak-part 这类名字时，临时文件不能占用或删除后者的备份
+void testTempNameCollision()
+{
+    std::printf("[临时文件名与真实文件同名]\n");
+    const fs::path src = g_root / u8("同名源");
+    const fs::path dst = g_root / u8("同名备份");
+    writeFile(src / u8("a"), "真实 a");
+    writeFile(src / u8("a.crdsbak-part"), "真实 a.crdsbak-part");
+    writeFile(src / u8("a.crdsbak-part-1"), "真实 a.crdsbak-part-1");
+    writeFile(src / u8("a.crdsbak-part-2"), "真实 a.crdsbak-part-2");
+
+    backup::Report r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 4 && r.failed == 0, "4 个文件都复制成功");
+    check(readFile(dst / u8("a")) == "真实 a", "a 的备份正确");
+    check(readFile(dst / u8("a.crdsbak-part")) == "真实 a.crdsbak-part", "a.crdsbak-part 的备份存在且内容正确");
+    check(readFile(dst / u8("a.crdsbak-part-1")) == "真实 a.crdsbak-part-1"
+              && readFile(dst / u8("a.crdsbak-part-2")) == "真实 a.crdsbak-part-2",
+          "带序号样式的文件备份也都正确");
+
+    // 之后 a 更新、带后缀的文件从数据目录删除：再备份 a 时不能删掉它们的备份
+    std::error_code ec;
+    fs::remove(src / u8("a.crdsbak-part"), ec);
+    fs::remove(src / u8("a.crdsbak-part-1"), ec);
+    fs::remove(src / u8("a.crdsbak-part-2"), ec);
+    writeFile(src / u8("a"), "更新后的 a");
+    r = backup::mirror(str(src), str(dst));
+    check(r.ok && r.copied == 1, "更新 a");
+    check(readFile(dst / u8("a")) == "更新后的 a", "a 的备份已更新");
+    check(readFile(dst / u8("a.crdsbak-part")) == "真实 a.crdsbak-part", "源里已删除的 a.crdsbak-part 备份仍保留");
+    check(readFile(dst / u8("a.crdsbak-part-1")) == "真实 a.crdsbak-part-1"
+              && readFile(dst / u8("a.crdsbak-part-2")) == "真实 a.crdsbak-part-2",
+          "源里已删除的带序号样式文件的备份仍保留");
+    check(tempFilesIn(dst) == 2, "没有留下新的临时文件");
 }
 
 void testErrors()
@@ -212,6 +261,7 @@ void testErrors()
     check(!r.ok && r.failed == 1 && r.copied == 1, "单个文件失败不影响其他文件");
     check(r.failures.size() == 1 && contains(r.failures[0], "a.txt"), "失败明细写明相对路径");
     check(readFile(dst / u8("b.txt")) == "b", "其他文件已备份");
+    check(tempFilesIn(dst) == 0, "失败时临时文件已清理");
 
     backup::Options opt;
     opt.maxFailureDetails = 0;
@@ -276,6 +326,37 @@ void testDestinationSymlink()
         check(fs::is_regular_file(fs::symlink_status(dst / u8("b.txt"), ec)) && readFile(dst / u8("b.txt")) == "b 新内容",
               "目标文件位置的符号链接被替换为备份文件");
     }
+}
+
+// 回归（Codex P2）：目标文件位置是指向外部只读文件的符号链接时，替换链接不能改外部文件的权限
+void testDestinationSymlinkPerms()
+{
+    std::printf("[备份目录中的文件符号链接不改外部权限]\n");
+    const fs::path src = g_root / u8("链接权限源");
+    const fs::path dst = g_root / u8("链接权限备份");
+    const fs::path outside = g_root / u8("链接权限外部");
+    writeFile(src / u8("ro.txt"), "数据目录里的 ro");
+    writeFile(outside / u8("ro.txt"), "外部只读");
+    std::error_code ec;
+    fs::permissions(outside / u8("ro.txt"), fs::perms::owner_read, fs::perm_options::replace, ec);
+    fs::create_directories(dst, ec);
+    fs::create_symlink(outside / u8("ro.txt"), dst / u8("ro.txt"), ec);
+    if (ec) {
+        std::printf("  （本系统不能建符号链接：%s，跳过）\n", ec.message().c_str());
+        return;
+    }
+    const fs::perms before = fs::status(outside / u8("ro.txt"), ec).permissions();
+
+    const backup::Report r = backup::mirror(str(src), str(dst));
+    const fs::perms after = fs::status(outside / u8("ro.txt"), ec).permissions();
+    check(r.ok && r.copied == 1, "备份成功");
+    check(after == before, "链接指向的外部文件权限不变");
+    check((after & fs::perms::owner_write) == fs::perms::none, "外部文件仍是只读");
+    check(readFile(outside / u8("ro.txt")) == "外部只读", "外部文件内容不变");
+    check(fs::is_regular_file(fs::symlink_status(dst / u8("ro.txt"), ec))
+              && readFile(dst / u8("ro.txt")) == "数据目录里的 ro",
+          "链接被替换为备份文件");
+    setReadOnly(outside / u8("ro.txt"), false);
 }
 
 // 回归（Codex P2）：无权读取的子目录不能静默跳过
@@ -353,9 +434,11 @@ int main()
     }
 
     testFirstAndIncremental();
+    testTempNameCollision();
     testErrors();
     testSymlink();
     testDestinationSymlink();
+    testDestinationSymlinkPerms();
     testUnreadableDir();
     testTimer();
 
