@@ -52,7 +52,8 @@ public:
     // 测试用：以假函数表代替真驱动库；传空指针恢复加载真驱动库
     void setDaqmxApiForTest(std::shared_ptr<const daqmx::Api> api);
 
-    // 枚举 NI-DAQmx 设备；驱动库加载失败或枚举失败时返回空并写 err
+    // 枚举 NI-DAQmx 设备；驱动库加载失败或枚举失败时返回空并写 err。
+    // 只在选了 NI 卡时调用；仿真卡不需要也不应触发 NI 驱动
     std::vector<DaqmxDigitizer::DeviceInfo> listDaqmxDevices(const std::string &library, std::string *err);
 
     // 创建并打开采集卡（NI 卡按序列号选卡）。失败返回空指针，err 写明原因
@@ -60,8 +61,8 @@ public:
 
 private:
     std::shared_ptr<const daqmx::Api> daqmxApi(const std::string &library, std::string *err);
-    // 驱动库已加载时返回“（已加载的驱动库：路径）”，附在枚举 / 打开失败的错误信息后；测试函数表时为空
-    std::string loadedLibraryNote() const;
+    // 调用 DAQmx 出错时附在错误信息后的诊断：实际加载的驱动库文件（未加载时为空）
+    std::string driverNote() const;
 
     std::shared_ptr<const daqmx::Api> m_testApi;
     std::shared_ptr<daqmx::Library> m_lib;

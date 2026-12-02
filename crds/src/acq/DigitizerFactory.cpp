@@ -133,13 +133,6 @@ std::shared_ptr<const daqmx::Api> DigitizerFactory::daqmxApi(const std::string &
     return std::shared_ptr<const daqmx::Api>(m_lib, &m_lib->api());
 }
 
-std::string DigitizerFactory::loadedLibraryNote() const
-{
-    if (m_testApi || !m_lib || !m_lib->loaded())
-        return std::string();
-    return "\n（已加载的驱动库：" + m_lib->loadedPath() + "）";
-}
-
 std::vector<DaqmxDigitizer::DeviceInfo> DigitizerFactory::listDaqmxDevices(const std::string &library,
                                                                            std::string *err)
 {
@@ -154,15 +147,24 @@ std::vector<DaqmxDigitizer::DeviceInfo> DigitizerFactory::listDaqmxDevices(const
     std::string e;
     auto devs = DaqmxDigitizer::listDevices(*api, &e);
     if (!e.empty() && err)
-        *err = e + loadedLibraryNote();  // 驱动库能加载但枚举失败时，写明加载的是哪个库，便于排查安装问题
+        *err = e + driverNote();
     return devs;
+}
+
+std::string DigitizerFactory::driverNote() const
+{
+    // 驱动库已加载、但调用 DAQmx 出错时附上实际加载的库文件，便于判断装的是哪个驱动
+    if (m_testApi)
+        return "\n驱动库：测试用函数表";
+    if (m_lib && m_lib->loaded())
+        return "\n驱动库：" + m_lib->loadedPath();
+    return std::string();
 }
 
 std::unique_ptr<IDigitizer> DigitizerFactory::create(const DigitizerChoice &choice, std::string *err)
 {
     switch (choice.kind) {
     case DigitizerKind::Sim: {
-        // 仿真卡不加载、不调用 NI-DAQmx 驱动：驱动缺失或安装不完整都不影响仿真卡
         auto sim = std::make_unique<SimDigitizer>();
         sim->open(choice.serial, nullptr);
         return sim;
@@ -173,8 +175,8 @@ std::unique_ptr<IDigitizer> DigitizerFactory::create(const DigitizerChoice &choi
             return nullptr;
         auto d = std::make_unique<OwningDaqmxDigitizer>(std::move(api), choice.daqmx);
         if (!d->open(choice.serial, err)) {
-            if (err && !err->empty())
-                *err += loadedLibraryNote();
+            if (err)
+                *err += driverNote();
             return nullptr;
         }
         return d;
