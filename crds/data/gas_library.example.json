@@ -1,0 +1,55 @@
+{
+  "format": "crds-gas-library",
+  "version": 1,
+  "note": "示例标定库：只用于演示文件格式和测试，数值不是标定值，不可用于测量。正式谱线参数待需方提供（方案 004 第 7 节第 5 项），格式说明见 docs/gas-library.md",
+  "species": [
+    {
+      "name": "EXAMPLE-A",
+      "mass_amu": 16.0313,
+      "partition": {"type": "power", "exponent": 1.5},
+      "note": "示例：非线形分子，配分函数按 T^1.5 近似",
+      "lines": [
+        {
+          "id": "L1",
+          "center_cm": 6046.9636,
+          "strength_296": 1.5e-21,
+          "lower_energy_cm": 104.77,
+          "gamma_air": 0.06,
+          "n_air": 0.75,
+          "gamma_self": 0.078,
+          "n_self": 0.75,
+          "shift_air": -0.008,
+          "note": "示例数值"
+        },
+        {
+          "id": "L2",
+          "center_cm": 6057.0861,
+          "strength_296": 8.0e-22,
+          "lower_energy_cm": 62.88,
+          "gamma_air": 0.065,
+          "n_air": 0.7
+        }
+      ]
+    },
+    {
+      "name": "EXAMPLE-B",
+      "mass_amu": 43.9898,
+      "partition": {
+        "type": "table",
+        "points": [[200, 190.5], [250, 241.2], [296, 286.1], [350, 340.8], [400, 392.3]]
+      },
+      "note": "示例：配分函数按温度表线性插值",
+      "lines": [
+        {
+          "id": "R16e",
+          "center_cm": 6359.9673,
+          "strength_296": 1.7e-23,
+          "lower_energy_cm": 106.13,
+          "gamma_air": 0.0712,
+          "n_air": 0.73,
+          "gamma_self": 0.0934
+        }
+      ]
+    }
+  ]
+}
