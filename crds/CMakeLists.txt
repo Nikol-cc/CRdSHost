@@ -25,6 +25,8 @@ add_library(crds_core STATIC
     src/algo/ExpFit.cpp       src/algo/ExpFit.h
     src/algo/Analysis.h
     src/algo/Voigt.cpp        src/algo/Voigt.h
+    src/algo/Json.cpp         src/algo/Json.h
+    src/algo/GasLibrary.cpp   src/algo/GasLibrary.h
     src/engine/Results.cpp    src/engine/Results.h
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
     src/engine/Tdms.cpp       src/engine/Tdms.h
@@ -82,6 +84,16 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_voigt_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_voigt_tests COMMAND crds_voigt_tests)
+
+    # 气体标定库：JSON 读写、线强温度修正、谱线参数、端到端浓度（S2.5b-1）
+    add_executable(crds_gas_tests tests/gas_tests.cpp)
+    target_link_libraries(crds_gas_tests PRIVATE crds_core)
+    target_compile_definitions(crds_gas_tests PRIVATE
+        CRDS_GAS_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/data/gas_library.example.json")
+    if(MSVC)
+        target_compile_options(crds_gas_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_gas_tests COMMAND crds_gas_tests)
 endif()
 
 # ---- Qt 界面 ----
