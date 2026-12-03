@@ -150,7 +150,7 @@ void RawTdmsWriter::close()
     m_open = false;
 }
 
-bool RawTdmsWriter::write(const Record &r, int averagesApplied, std::string *err)
+bool RawTdmsWriter::write(const Record &r, int averagesApplied, std::string *err, bool groupStart)
 {
     if (!m_open) {
         setErr(err, "TDMS 文件未打开");
@@ -158,6 +158,8 @@ bool RawTdmsWriter::write(const Record &r, int averagesApplied, std::string *err
     }
     if (r.signal.empty())
         return true;
+    if (m_records == 0 && !groupStart)
+        return true;  // 录制开始前就开始的一组，后半不写
     if (averagesApplied < 1)
         averagesApplied = 1;
 
@@ -165,7 +167,7 @@ bool RawTdmsWriter::write(const Record &r, int averagesApplied, std::string *err
     const bool shapeChanged = m_partRecords > 0
                               && (samples != m_samples || r.dt != m_dt || r.preTrigger != m_preTrigger
                                   || averagesApplied != m_averages);
-    const bool overSize = m_partRecords > 0 && m_opt.maxFileBytes > 0
+    const bool overSize = groupStart && m_partRecords > 0 && m_opt.maxFileBytes > 0
                           && m_w.bytesWritten() + segmentBytes(samples) > m_opt.maxFileBytes;
     if (shapeChanged || overSize) {
         closePart();

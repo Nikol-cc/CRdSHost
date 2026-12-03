@@ -110,7 +110,8 @@ private:
     void finishGroup(int64_t timeMs);
     void completeSpectrum();
     void emitLog(int level, const std::string &msg);
-    void writeRawTdms(const Record &r, int averagesApplied);  // 处理线程调用
+    // 处理线程调用。groupStart：这条是否开始了在线平均的新一组（见 RawTdmsWriter::write）
+    void writeRawTdms(const Record &r, int averagesApplied, bool groupStart = true);
 
     std::unique_ptr<IDigitizer> m_digitizer;
     Callbacks m_cb;

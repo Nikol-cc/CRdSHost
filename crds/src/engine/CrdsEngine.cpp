@@ -281,13 +281,13 @@ void CrdsEngine::stopRecording()
     }
 }
 
-void CrdsEngine::writeRawTdms(const Record &r, int averagesApplied)
+void CrdsEngine::writeRawTdms(const Record &r, int averagesApplied, bool groupStart)
 {
     std::lock_guard<std::mutex> lk(m_writerMutex);
     if (!m_raw.isOpen())
         return;
     std::string e;
-    if (!m_raw.write(r, averagesApplied, &e)) {
+    if (!m_raw.write(r, averagesApplied, &e, groupStart)) {
         // 只停 TDMS，TXT 结果照常录制
         m_rawMode = static_cast<int>(RawTdmsMode::Off);
         m_raw.close();
@@ -438,11 +438,14 @@ void CrdsEngine::handleRecord(const Record &raw)
         m_scanPosIndex = raw.scanIndex;
     }
 
-    if (m_rawMode.load() == static_cast<int>(RawTdmsMode::Raw))
-        writeRawTdms(raw, 1);
-
     Record avg;
-    if (!m_averager.add(raw, avg))
+    const bool averaged = m_averager.add(raw, avg);
+    if (m_rawMode.load() == static_cast<int>(RawTdmsMode::Raw)) {
+        // 这条是否开始了新的一组平均：count 为 1 时每条都是；否则加入后组里正好 1 条
+        const bool groupStart = m_averager.count() == 1 || m_averager.pending() == 1;
+        writeRawTdms(raw, 1, groupStart);
+    }
+    if (!averaged)
         return;
     {
         std::lock_guard<std::mutex> lk(m_statsMutex);

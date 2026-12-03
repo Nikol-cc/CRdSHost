@@ -43,9 +43,14 @@ public:
               const tdms::Properties &fileProps, std::string *err);
 
     // 写一条波形。averagesApplied = 这条波形已叠加平均的条数（原始波形为 1）。
-    // 波形点数、采样间隔、触发位置或 averagesApplied 与本卷不同，或本卷将超过字节上限时，先关闭本卷再开下一卷。
-    // signal 为空的记录跳过（返回 true）。写入失败返回 false：本卷已关闭，之后的 write 都返回 false
-    bool write(const Record &r, int averagesApplied, std::string *err);
+    // groupStart = 这条是在线叠加平均一组的第一条（平均后模式每条都是 true）。
+    // 波形点数、采样间隔、触发位置或 averagesApplied 与本卷不同时，先关闭本卷再开下一卷；
+    // 本卷将超过字节上限时，只在 groupStart 为 true 的记录前分卷，保证一组平均不被拆到两卷
+    // （离线批量分析每个文件单独平均），因此一卷最多超出上限一组的大小。
+    // 本次录制还没写过任何一条时，groupStart 为 false 的记录跳过（录制开始前已开始的那组的后半，
+    // 写进去会与离线平均错位）。signal 为空的记录跳过（返回 true）。
+    // 写入失败返回 false：本卷已关闭，之后的 write 都返回 false
+    bool write(const Record &r, int averagesApplied, std::string *err, bool groupStart = true);
 
     // 关闭当前卷并把所有卷设为只读。可重复调用
     void close();

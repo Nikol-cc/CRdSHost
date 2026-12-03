@@ -392,6 +392,43 @@ void testSplitOnSize()
     CHECK(w2.files().size() == 3);
 }
 
+void testSplitOnSizeKeepsAveragingGroups()
+{
+    std::printf("写入器：按大小分卷只在平均组开头分，录制开始时的半组不写\n");
+    const fs::path dir = freshDir("split-size-groups");
+    SimModel model(cleanParams(12));
+    RawTdmsWriter w;
+    RawTdmsOptions opt;
+    opt.mode = RawTdmsMode::Raw;
+    opt.maxFileBytes = 30000;  // 每条约 8 KB：不按组时每卷 3 条
+    std::string err;
+    CHECK(w.open(str(dir), "100100", opt, {}, &err));
+    // 前 2 条是录制开始前那组的后半：跳过
+    for (uint64_t i = 0; i < 2; ++i)
+        CHECK(w.write(makeRecord(model, acqConfig(2000), i), 1, &err, false));
+    CHECK(w.records() == 0);
+    // 之后每 4 条一组
+    for (uint64_t i = 0; i < 12; ++i) {
+        Record r = makeRecord(model, acqConfig(2000), 2 + i);
+        r.scanIndex = -1;
+        r.scanCycle = 0;
+        CHECK(w.write(r, 1, &err, i % 4 == 0));
+    }
+    w.close();
+    CHECK(w.records() == 12);
+    CHECK(w.files().size() == 3);
+    batch::BatchParams bp;
+    bp.averages = 4;
+    const batch::BatchResult br = batch::runBatch(w.files(), bp);
+    CHECK(br.paramError.empty());
+    CHECK(br.rows.size() == 3);
+    for (const std::string &p : w.files()) {
+        batch::LoadedWaveforms lw;
+        CHECK(batch::loadTdmsWaveforms(p, loadParams(), &lw, &err));
+        CHECK(lw.records.size() == 4);
+    }
+}
+
 void testEmptyFile()
 {
     std::printf("写入器：一条都没写就关闭，文件仍然合法、有属性\n");
@@ -586,6 +623,67 @@ void testEngineMode(RawTdmsMode mode, const std::string &name)
     }
 }
 
+// 引擎录到的 TDMS 按卷号排序（_p10 排在 _p2 之后）
+std::vector<std::string> sortedParts(std::vector<std::string> v)
+{
+    std::sort(v.begin(), v.end(), [](const std::string &a, const std::string &b) {
+        return a.size() != b.size() ? a.size() < b.size() : a < b;
+    });
+    return v;
+}
+
+void testEngineRawSplitAndStartAlignment()
+{
+    std::printf("引擎：原始模式按大小分卷、录制开始时平均器有半组，离线分析与在线一致\n");
+    const fs::path root = freshDir("engine-raw-split");
+    CrdsEngine e;
+    EngineRun run;
+    setupEngine(e, run);
+    const int averages = 4;
+    SimModel model(cleanParams(23));
+    const AcqConfig cfg = acqConfig();
+    uint64_t i = 0;
+    // 录制前先进 2 条：平均器里留下半组
+    for (; i < 2; ++i) {
+        Record r = makeRecord(model, cfg, i);
+        r.scanIndex = -1;
+        r.scanCycle = 0;
+        e.processForTest(r, averages);
+    }
+    CHECK(run.rows.empty());
+
+    RecordingOptions opt;
+    opt.rawTdms.mode = RawTdmsMode::Raw;
+    opt.rawTdms.maxFileBytes = 30000;  // 每条约 8 KB，小于一组
+    std::string err;
+    CHECK(e.startRecording(str(root), "S", &err, opt));
+    for (; i < 42; ++i) {
+        Record r = makeRecord(model, cfg, i);
+        r.scanIndex = -1;
+        r.scanCycle = 0;
+        e.processForTest(r, averages);
+    }
+    e.stopRecording();
+    // 在线：第 1 组含录制前的 2 条，共 10 组
+    CHECK(run.rows.size() == 10);
+    const std::vector<std::string> files = sortedParts(findFiles(root, "raw_", ".tdms"));
+    // 跳过录制开始时的半组 2 条；之后每组约 32 KB 超过上限，每组一卷：9 个整组 + 末尾没凑满的 2 条，共 10 卷
+    CHECK(files.size() == 10);
+    batch::BatchParams bp;
+    bp.proc = e.params();
+    bp.averages = averages;
+    const batch::BatchResult br = batch::runBatch(files, bp);
+    CHECK(br.paramError.empty());
+    // 离线：去掉含录制前数据的第 1 组，其余 9 组与在线逐条一致
+    CHECK(br.rows.size() == 9);
+    for (size_t k = 0; k < br.rows.size() && k + 1 < run.rows.size(); ++k) {
+        const FitRow &on = run.rows[k + 1];
+        CHECK(br.rows[k].fitOk);
+        CHECK(br.rows[k].row.seq == on.seq);
+        CHECK(std::fabs(br.rows[k].row.tau_us - on.tau_us) <= 1e-9 * on.tau_us);
+    }
+}
+
 void testEngineWriteFailure()
 {
 #if !defined(_WIN32)
@@ -663,12 +761,14 @@ int main()
     testNoOverwrite();
     testSplitOnShape();
     testSplitOnSize();
+    testSplitOnSizeKeepsAveragingGroups();
     testEmptyFile();
     testWriteFailure();
     testResultWriterStamp();
     testEngineMode(RawTdmsMode::Off, "off");
     testEngineMode(RawTdmsMode::Averaged, "averaged");
     testEngineMode(RawTdmsMode::Raw, "raw");
+    testEngineRawSplitAndStartAlignment();
     testEngineWriteFailure();
     testEngineStartFailure();
 
