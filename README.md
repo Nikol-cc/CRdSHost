@@ -179,6 +179,15 @@ AA 55 | CMD(1) | LEN(2, 小端) | PAYLOAD(LEN) | CRC16(2, 小端)
 - **当前只是核心库能力，还没接入界面**（S2.7b）；路径按 UTF-8 处理，Windows 下 TDMS / TXT / Excel 的中文路径都可用
 - 文件约定、处理流程、导出格式和限制见 [`docs/batch-analysis.md`](docs/batch-analysis.md)；测试为 ctest 里的 `crds_batch_tests`
 
+## 报警判定与定时备份（crds 核心库）
+
+`crds/src/engine/Alarms.{h,cpp}`（命名空间 `crds::alarm`）和 `crds/src/engine/Backup.{h,cpp}`（命名空间 `crds::backup`），纯 C++17，不依赖 Qt：
+
+- 报警判定 `alarm::Monitor`：浓度超限（上 / 下限、连续点数、回差）、光路失锁（连续拟合不合格，或数据在到但超时没有合格拟合）、采集中断（运行中无数据超时，或采集卡报掉线 / 触发丢失 / 断路）三类；输出带中文说明的“报警 / 恢复”事件，支持确认消音（`soundOn()`）、手动复位；配置先整体校验，时钟回拨不误报
+- 定时备份 `backup::mirror`：把数据目录镜像到备份目录，只复制新增或变化的文件，先写临时文件再替换，保留修改时间和只读属性；不删除备份里多出的文件，不跟随符号链接；两个目录相同或互相包含时拒绝；单个文件失败不影响其他文件；支持中文路径。`backup::Timer` 管备份间隔
+- **当前只是核心库能力，还没接入界面**（声光、弹窗、确认按钮、备份设置在 S2.8b-2 接入）
+- 判定规则、参数、备份语义和限制见 [`docs/alarm-backup.md`](docs/alarm-backup.md)；测试为 ctest 里的 `crds_alarm_tests`、`crds_backup_tests`
+
 ## 后续可以加的
 
 - 通道名称/单位/缩放系数的配置文件（随协议一起定）

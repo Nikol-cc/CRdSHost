@@ -36,6 +36,9 @@ add_library(crds_core STATIC
     src/acq/AuxDevices.cpp    src/acq/AuxDevices.h
     # 离线批量分析：TDMS / TXT 导入、批量拟合、筛选统计、导出（S2.7a）
     src/engine/BatchAnalysis.cpp src/engine/BatchAnalysis.h
+    # 报警判定、定时备份（S2.8b-1）
+    src/engine/Alarms.cpp     src/engine/Alarms.h
+    src/engine/Backup.cpp     src/engine/Backup.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
@@ -140,6 +143,22 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_batch_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_batch_tests COMMAND crds_batch_tests)
+
+    # 报警判定：浓度超限、光路失锁、采集中断、确认、复位、时钟回拨（S2.8b-1）
+    add_executable(crds_alarm_tests tests/alarm_tests.cpp)
+    target_link_libraries(crds_alarm_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_alarm_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_alarm_tests COMMAND crds_alarm_tests)
+
+    # 定时备份：增量镜像、只读属性、中文路径、目录互相包含时拒绝、定时器（S2.8b-1）
+    add_executable(crds_backup_tests tests/backup_tests.cpp)
+    target_link_libraries(crds_backup_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_backup_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_backup_tests COMMAND crds_backup_tests)
 endif()
 
 # ---- Qt 界面 ----
