@@ -201,15 +201,18 @@ void CrdsEngine::stop()
     emitLog(1, "采集已停止");
 }
 
-bool CrdsEngine::startRecording(const std::string &root, const std::string &sampleId, std::string *err)
+bool CrdsEngine::startRecording(const std::string &root, const std::string &sampleId, std::string *err,
+                                const RecordingOptions &opt)
 {
     const ProcParams p = params();
-    std::vector<std::pair<std::string, std::string>> meta;
+    std::vector<std::pair<std::string, std::string>> meta;  // TXT 表头
+    tdms::Properties props;                                  // TDMS 文件属性（同样的键，数值保持 double）
     auto add = [&](const std::string &k, double v) {
         std::ostringstream os;
         os.precision(10);
         os << v;
         meta.emplace_back(k, os.str());
+        props.push_back({k, v});
     };
     add("cavity_length_m", p.phys.cavityLength_m);
     add("sample_index", p.phys.sampleIndex);
@@ -220,25 +223,78 @@ bool CrdsEngine::startRecording(const std::string &root, const std::string &samp
     add("kpeak_cm-1_per_ppm", p.phys.kPeak);
     add("r2_threshold", p.r2Threshold);
     add("guard_us", p.window.guard_us);
-    if (m_digitizer)
+    if (m_digitizer) {
         meta.emplace_back("digitizer", m_digitizer->model());
-    std::lock_guard<std::mutex> lk(m_writerMutex);
-    const bool ok = m_writer.open(root, sampleId, meta, err);
-    if (ok) {
-        m_recording = true;
-        emitLog(1, "开始录制：" + m_writer.directory());
+        props.push_back({"digitizer", m_digitizer->model()});
     }
-    return ok;
+    props.push_back({"sample_id", sampleId});
+
+    std::lock_guard<std::mutex> lk(m_writerMutex);
+    if (!m_writer.open(root, sampleId, meta, err))
+        return false;
+    m_raw.close();
+    m_rawRequested = false;
+    m_rawRecords = 0;
+    m_rawBytes = 0;
+    m_rawMode = static_cast<int>(RawTdmsMode::Off);
+    if (opt.rawTdms.mode != RawTdmsMode::Off) {
+        std::string e;
+        if (!m_raw.open(m_writer.directory(), m_writer.stamp(), opt.rawTdms, props, &e)) {
+            // 用户要求了原始波形却写不了：整次录制不开始，删掉刚建的 TXT 文件，避免留下没有波形的半套数据
+            m_writer.abandon();
+            if (err)
+                *err = "无法创建原始波形 TDMS 文件：" + e;
+            return false;
+        }
+        m_rawRequested = true;
+        m_rawBytes = m_raw.bytes();
+        m_rawMode = static_cast<int>(opt.rawTdms.mode);
+    }
+    m_recording = true;
+    std::string msg = "开始录制：" + m_writer.directory();
+    if (opt.rawTdms.mode == RawTdmsMode::Averaged)
+        msg += "（另存平均后波形 TDMS）";
+    else if (opt.rawTdms.mode == RawTdmsMode::Raw)
+        msg += "（另存每条原始波形 TDMS）";
+    emitLog(1, msg);
+    return true;
 }
 
 void CrdsEngine::stopRecording()
 {
     std::lock_guard<std::mutex> lk(m_writerMutex);
     m_recording = false;
+    m_rawMode = static_cast<int>(RawTdmsMode::Off);
+    const bool hadRaw = m_rawRequested;  // 本次录制开了 TDMS（上次录制留下的卷数不算）
+    m_rawRequested = false;
+    m_raw.close();
+    m_rawBytes = m_raw.bytes();
     if (m_writer.isOpen()) {
         m_writer.close();
-        emitLog(1, "录制已停止，文件已设为只读");
+        std::string msg = "录制已停止，文件已设为只读";
+        if (hadRaw) {
+            std::ostringstream os;
+            os << "；原始波形 TDMS " << m_raw.records() << " 条，" << m_raw.files().size() << " 个文件";
+            msg += os.str();
+        }
+        emitLog(1, msg);
     }
+}
+
+void CrdsEngine::writeRawTdms(const Record &r, int averagesApplied)
+{
+    std::lock_guard<std::mutex> lk(m_writerMutex);
+    if (!m_raw.isOpen())
+        return;
+    std::string e;
+    if (!m_raw.write(r, averagesApplied, &e)) {
+        // 只停 TDMS，TXT 结果照常录制
+        m_rawMode = static_cast<int>(RawTdmsMode::Off);
+        m_raw.close();
+        emitLog(3, "原始波形 TDMS 写入失败，已停止写 TDMS（TXT 结果照常录制）：" + e);
+    }
+    m_rawRecords = m_raw.records();
+    m_rawBytes = m_raw.bytes();
 }
 
 EngineStats CrdsEngine::stats() const
@@ -248,6 +304,9 @@ EngineStats CrdsEngine::stats() const
     s.queueDepth = m_queue.size();
     s.tau0_us = m_tau0_s.load() * 1e6;
     s.recording = m_recording.load();
+    s.rawTdmsRecords = m_rawRecords.load();
+    s.rawTdmsBytes = m_rawBytes.load();
+    s.rawTdmsActive = m_rawMode.load() != static_cast<int>(RawTdmsMode::Off);
     return s;
 }
 
@@ -379,6 +438,9 @@ void CrdsEngine::handleRecord(const Record &raw)
         m_scanPosIndex = raw.scanIndex;
     }
 
+    if (m_rawMode.load() == static_cast<int>(RawTdmsMode::Raw))
+        writeRawTdms(raw, 1);
+
     Record avg;
     if (!m_averager.add(raw, avg))
         return;
@@ -386,6 +448,9 @@ void CrdsEngine::handleRecord(const Record &raw)
         std::lock_guard<std::mutex> lk(m_statsMutex);
         ++m_stats.averaged;
     }
+    // 平均后、去毛刺前的波形：离线批量分析可按新的去毛刺参数重新处理
+    if (m_rawMode.load() == static_cast<int>(RawTdmsMode::Averaged))
+        writeRawTdms(avg, m_averager.count());
 
     int spikes = 0;
     if (m_p.despike)
