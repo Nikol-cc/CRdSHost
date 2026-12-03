@@ -34,6 +34,8 @@ add_library(crds_core STATIC
     src/engine/Xlsx.cpp       src/engine/Xlsx.h
     # 外部辅助设备：辅助传感器、激光扫描（S2.9a）
     src/acq/AuxDevices.cpp    src/acq/AuxDevices.h
+    # 6363 AO 激光扫描电压、DO 出光开关（S2.9b-1）
+    src/acq/DaqmxLaserControl.cpp src/acq/DaqmxLaserControl.h
     # 离线批量分析：TDMS / TXT 导入、批量拟合、筛选统计、导出（S2.7a）
     src/engine/BatchAnalysis.cpp src/engine/BatchAnalysis.h
     # 报警判定、定时备份（S2.8b-1）
@@ -135,6 +137,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_aux_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_aux_tests COMMAND crds_aux_tests)
+
+    # NI-DAQmx 激光控制：AO 扫描电压、DO 出光开关、出错处理、扫描（S2.9b-1，假驱动）
+    add_executable(crds_daqmx_laser_tests tests/daqmx_laser_tests.cpp)
+    target_link_libraries(crds_daqmx_laser_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_daqmx_laser_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_daqmx_laser_tests COMMAND crds_daqmx_laser_tests)
 
     # 离线批量分析：TDMS / TXT 导入、批量拟合、筛选统计、取消、坏文件、导出 Excel（S2.7a）
     add_executable(crds_batch_tests tests/batch_tests.cpp)

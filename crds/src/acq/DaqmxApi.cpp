@@ -103,6 +103,12 @@ bool Api::complete() const
            ResetDevice;
 }
 
+bool Api::completeLaser() const
+{
+    return CreateTask && ClearTask && GetExtendedErrorInfo && CreateAOVoltageChan && WriteAnalogScalarF64
+           && CreateDOChan && WriteDigitalLines;
+}
+
 Library::~Library()
 {
     unload();
@@ -147,6 +153,12 @@ bool Library::load(const std::string &path, std::string *err)
         resolve(h, "DAQmxGetDevSerialNum", a.GetDevSerialNum, missing);
         resolve(h, "DAQmxSelfTestDevice", a.SelfTestDevice, missing);
         resolve(h, "DAQmxResetDevice", a.ResetDevice, missing);
+        // 激光控制用的可选函数：缺少时不影响采集卡加载，DaqmxLaserControl::open 会报错
+        std::vector<std::string> optionalMissing;
+        resolve(h, "DAQmxCreateAOVoltageChan", a.CreateAOVoltageChan, optionalMissing);
+        resolve(h, "DAQmxWriteAnalogScalarF64", a.WriteAnalogScalarF64, optionalMissing);
+        resolve(h, "DAQmxCreateDOChan", a.CreateDOChan, optionalMissing);
+        resolve(h, "DAQmxWriteDigitalLines", a.WriteDigitalLines, optionalMissing);
         if (!missing.empty()) {
             closeLib(h);
             std::string list;

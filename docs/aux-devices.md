@@ -6,8 +6,9 @@
 
 | 子任务 | 内容 | 状态 |
 |---|---|---|
-| S2.9a | 接口、仿真实现、扫描步进器、元数据格式（本文） | 本 PR |
-| S2.9b | NI-DAQmx 实现：6363 AO 输出扫描电压，AI 采温压流速 | 待开（依赖 PR #30） |
+| S2.9a | 接口、仿真实现、扫描步进器、元数据格式（第 1、2 节） | ✅ #44 / PR #45 |
+| S2.9b-1 | NI-DAQmx 实现：6363 AO 输出扫描电压、DO 控制出光（第 3 节） | #62 |
+| S2.9b-2 | NI-DAQmx 实现：AI 采温压流速 | 待定：6363 只有一个 AI 定时引擎，衰荡采集运行时不能再开第二个 AI 任务，接法等外设接口确认后再定（第 4 节） |
 | S2.9c | 接入引擎和界面：扫描模式按实际电压给 `Record.wavenumber`；录制 / TDMS 写辅助量元数据；参数页配置通道 | 待开 |
 
 代码在 `crds/src/acq/AuxDevices.{h,cpp}`（命名空间 `crds`），纯 C++17，不依赖 Qt 和 NI 库；测试为 ctest 里的 `crds_aux_tests`。
@@ -86,8 +87,32 @@
 - `next()`：前进一点；走完最后一点回到第 0 点，`cycle()` 加 1（对应 `Record.scanCycle`）；`index()` 对应 `Record.scanIndex`，`currentWavenumber()` 对应 `Record.wavenumber`
 - 输出失败时**停止扫描**并返回 false，错误信息写明第几点和原因
 
-## 3. 限制
+## 3. 6363 激光控制 `DaqmxLaserControl`（S2.9b-1）
 
-- 只有仿真实现；6363 AI/AO 的实现（S2.9b）和引擎、界面接入（S2.9c）在后续子任务
+代码在 `crds/src/acq/DaqmxLaserControl.{h,cpp}`，实现 `ILaserControl`，可直接交给 `LaserScanner`；测试为 ctest 里的 `crds_daqmx_laser_tests`（假驱动函数表，CI 可跑）。驱动函数通过 `daqmx::Api` 调用：`DAQmxCreateAOVoltageChan`、`DAQmxWriteAnalogScalarF64`、`DAQmxCreateDOChan`、`DAQmxWriteDigitalLines` 为**可选函数**，驱动库里没有时只影响激光控制，采集卡照常加载（`Api::completeLaser()` 单独判断）。
+
+### 3.1 选项 `DaqmxLaserOptions`
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `device` | `Dev1` | NI MAX 里的设备名 |
+| `aoChannel` | `ao0` | 扫描电压输出通道，物理通道为 `设备名/ao0` |
+| `minVoltage`、`maxVoltage` | -10、10 | 允许输出的范围，必须在 6363 AO 的 ±10 V 以内，可按激光驱动器的输入范围收窄；同时作为 AO 通道量程 |
+| `emissionLine` | 空 | 出光控制线，**必须是单根物理线**，格式 `portN/lineM`（例如 `port0/line0`，物理线 `设备名/port0/line0`；port / line 不区分大小写）。范围（`port0/line0:1`）、列表（逗号分隔）、整个端口（`port0`）或带设备名前缀都会在打开前被拒绝：DO 写入每根线需要一个字节，本类只写一个字节。为空表示出光不由本卡控制 |
+| `emissionActiveHigh` | true | true：高电平出光；false：低电平出光 |
+| `writeTimeoutS` | 1.0 | 单次写入超时（秒），必须大于 0 |
+
+### 3.2 行为
+
+- `open`：校验选项（含出光控制线必须是单根物理线，不合法时不调用任何驱动函数），建 AO 按需输出任务（不配采样时钟，每次写入立即输出）；配置了出光控制线时另建 DO 任务，并**先输出“关断”**。打开不改变 AO 输出，`voltage()` 在第一次成功输出前为 NaN。任何一步失败都清掉已建的任务，错误信息带物理通道名、DAQmx 错误码和中文提示（例如设备名不存在、被占用）
+- `setVoltage`：未打开、非有限值、超出 `[minVoltage, maxVoltage]` 时直接返回 false，不调驱动；驱动返回错误（例如掉线 -201003）时返回 false，`voltage()` 保持原值；驱动警告（正数）照常输出
+- `setEmission`：按有效电平写 DO；未配置出光控制线时返回 false 并说明；写入失败时 `emission()` 保持原值
+- `close`（析构同）：先关断出光（尽力而为，失败也继续），再清除两个任务；可重复调用
+- 不加锁：同一时间只能有一个线程使用（S2.9c 接入时由扫描定时器所在线程独占）
+
+## 4. 限制
+
+- AI 采温压流速（S2.9b-2）未做：6363 只有一个 AI 定时引擎，`DaqmxDigitizer` 的衰荡采集运行时同卡不能再开第二个 AI 任务（会报 -50103 被占用）。可选做法：并入衰荡采集任务的通道列表（每次触发顺带采一次，会占用多路复用 ADC 的总采样率）、用另一张卡，或走串口 / 网口设备；等需方确认外设接口后再定
+- 引擎、界面接入（S2.9c）在后续子任务
 - 电压 → 波数只支持线性标定；需要多项式或查表时再扩展
 - 串口 / 网口设备（气象站、PLC、DG645）的协议等需方确认后再定

@@ -11,6 +11,7 @@
 namespace crds::daqmx {
 
 using TaskHandle = void *;
+using uInt8 = std::uint8_t;
 using int32 = std::int32_t;
 using uInt32 = std::uint32_t;
 using uInt64 = std::uint64_t;
@@ -27,6 +28,8 @@ constexpr int32 Val_Cfg_Default = -1;
 constexpr int32 Val_RSE = 10083;
 constexpr int32 Val_NRSE = 10078;
 constexpr int32 Val_Diff = 10106;
+constexpr int32 Val_ChanPerLine = 0;
+constexpr int32 Val_ChanForAllLines = 1;
 constexpr bool32 Val_GroupByChannel = 0;
 constexpr bool32 Val_GroupByScanNumber = 1;  // 交错存放：s0c0 s0c1 s1c0 …，部分读取时布局也明确
 
@@ -64,8 +67,20 @@ struct Api {
     int32 (*SelfTestDevice)(const char *device) = nullptr;
     int32 (*ResetDevice)(const char *device) = nullptr;
 
-    // 所有函数指针都已解析
+    // 以下为激光控制（AO 扫描电压、DO 出光开关，S2.9b）用的可选函数：驱动库里没有时只影响激光控制，不影响采集卡
+    int32 (*CreateAOVoltageChan)(TaskHandle task, const char *physicalChannel, const char *nameToAssign,
+                                 float64 minVal, float64 maxVal, int32 units, const char *customScaleName) = nullptr;
+    int32 (*WriteAnalogScalarF64)(TaskHandle task, bool32 autoStart, float64 timeout, float64 value,
+                                  bool32 *reserved) = nullptr;
+    int32 (*CreateDOChan)(TaskHandle task, const char *lines, const char *nameToAssign, int32 lineGrouping) = nullptr;
+    int32 (*WriteDigitalLines)(TaskHandle task, int32 numSampsPerChan, bool32 autoStart, float64 timeout,
+                               bool32 dataLayout, const uInt8 *writeArray, int32 *sampsPerChanWritten,
+                               bool32 *reserved) = nullptr;
+
+    // 采集卡所需的函数指针都已解析（不含上面的可选函数）
     bool complete() const;
+    // 激光控制所需的函数指针都已解析
+    bool completeLaser() const;
 };
 
 // 已加载的驱动库。析构时卸载；Api 指针在其生命周期内有效。
