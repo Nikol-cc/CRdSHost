@@ -38,6 +38,8 @@ add_library(crds_core STATIC
     src/acq/DaqmxLaserControl.cpp src/acq/DaqmxLaserControl.h
     # 离线批量分析：TDMS / TXT 导入、批量拟合、筛选统计、导出（S2.7a）
     src/engine/BatchAnalysis.cpp src/engine/BatchAnalysis.h
+    # 离线批量分析界面支撑：选文件夹收集文件、列表去重、后台线程运行（S2.7b）
+    src/engine/BatchRunner.cpp src/engine/BatchRunner.h
     # 报警判定、定时备份（S2.8b-1）
     src/engine/Alarms.cpp     src/engine/Alarms.h
     src/engine/Backup.cpp     src/engine/Backup.h
@@ -154,6 +156,14 @@ if(CRDS_BUILD_TESTS)
     endif()
     add_test(NAME crds_batch_tests COMMAND crds_batch_tests)
 
+    # 离线批量分析界面支撑：收集文件、去重、总进度、后台运行 / 取消 / 析构（S2.7b）
+    add_executable(crds_batchrunner_tests tests/batchrunner_tests.cpp)
+    target_link_libraries(crds_batchrunner_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_batchrunner_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_batchrunner_tests COMMAND crds_batchrunner_tests)
+
     # 报警判定：浓度超限、光路失锁、采集中断、确认、复位、时钟回拨（S2.8b-1）
     add_executable(crds_alarm_tests tests/alarm_tests.cpp)
     target_link_libraries(crds_alarm_tests PRIVATE crds_core)
@@ -183,6 +193,7 @@ if(CRDS_BUILD_UI)
         src/ui/ParamPage.cpp       src/ui/ParamPage.h
         src/ui/ScopePage.cpp       src/ui/ScopePage.h
         src/ui/AnalysisPage.cpp    src/ui/AnalysisPage.h
+        src/ui/BatchPage.cpp       src/ui/BatchPage.h
         src/ui/CrdsWorkbench.cpp   src/ui/CrdsWorkbench.h
     )
     target_link_libraries(crds_ui PUBLIC crds_core Qt${QT_VERSION_MAJOR}::Widgets)

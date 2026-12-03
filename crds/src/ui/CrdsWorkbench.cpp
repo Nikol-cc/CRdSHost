@@ -1,6 +1,7 @@
 #include "CrdsWorkbench.h"
 
 #include "AnalysisPage.h"
+#include "BatchPage.h"
 #include "CrdsEngineQt.h"
 #include "ParamPage.h"
 #include "ScopePage.h"
@@ -42,6 +43,9 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     m_scope = new ScopePage;
     m_analysis = new AnalysisPage;
     m_params = new ParamPage;
+    m_batch = new BatchPage;
+    // 离线分析的拟合区间、去毛刺、物理参数等取自参数页（开始分析时读取）
+    m_batch->setParamsProvider([this] { return m_params->procParams(); });
     m_log = new QPlainTextEdit;
     m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(5000);
@@ -64,6 +68,7 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     m_tabs = new QTabWidget;
     m_tabs->addTab(m_scope, u("虚拟示波器"));
     m_tabs->addTab(m_analysis, u("分析看板"));
+    m_tabs->addTab(m_batch, u("离线分析"));
     m_tabs->addTab(m_params, u("参数设置"));
     m_tabs->addTab(m_log, u("系统日志"));
 
@@ -86,6 +91,7 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     connect(m_engine, &CrdsEngineQt::statsUpdated, this, &CrdsWorkbench::onStats);
     connect(m_engine, &CrdsEngineQt::faultRaised, this, &CrdsWorkbench::onFault);
     connect(m_engine, &CrdsEngineQt::logMessage, this, &CrdsWorkbench::appendLog);
+    connect(m_batch, &BatchPage::logMessage, this, &CrdsWorkbench::appendLog);
     connect(m_params, &ParamPage::applyRequested, this, &CrdsWorkbench::applyParams);
     connect(m_params, &ParamPage::listDevicesRequested, this, &CrdsWorkbench::showDevices);
     connect(m_params, &ParamPage::simParamsChanged, this, [this] {
