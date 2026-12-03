@@ -291,7 +291,7 @@ void CrdsWorkbench::toggleRecording(bool on)
         }
         std::string err;
         if (!m_engine->engine().startRecording(m_params->dataRoot().toStdString(), m_params->sampleId().toStdString(),
-                                               &err)) {
+                                               &err, m_params->recordingOptions())) {
             QMessageBox::warning(this, u("无法开始录制"), QString::fromStdString(err));
             const QSignalBlocker b(m_aRecord);
             m_aRecord->setChecked(false);
@@ -325,6 +325,15 @@ void CrdsWorkbench::calibrate()
 void CrdsWorkbench::onStats(const crds::EngineStats &s)
 {
     m_analysis->showStats(s);
+    QString rec;
+    if (m_aRecord->isChecked()) {
+        rec = u(" | ● 录制中");
+        if (s.rawTdmsActive || s.rawTdmsRecords > 0)
+            rec += u("（TDMS %1 条 %2 MB%3）")
+                       .arg(s.rawTdmsRecords)
+                       .arg(static_cast<double>(s.rawTdmsBytes) / (1024.0 * 1024.0), 0, 'f', 1)
+                       .arg(s.rawTdmsActive ? QString() : u("，已停写"));
+    }
     m_status->setText(u("接收 %1 | 丢弃 %2 | 拟合 %3（有效 %4）| %5 次/秒 | 队列 %6%7")
                           .arg(s.received)
                           .arg(s.dropped)
@@ -332,7 +341,7 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
                           .arg(s.valid)
                           .arg(s.fitsPerSecond, 0, 'f', 1)
                           .arg(s.queueDepth)
-                          .arg(m_aRecord->isChecked() ? u(" | ● 录制中") : QString()));
+                          .arg(rec));
     if (m_calibrating && !m_engine->engine().calibrating()) {
         m_calibrating = false;
         const double tau0 = m_engine->engine().stats().tau0_us;  // 重新读取，s 可能是标定完成前的快照

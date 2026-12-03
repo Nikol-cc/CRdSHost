@@ -29,6 +29,7 @@ public:
     crds::SimParams simParams() const;
     QString dataRoot() const;
     QString sampleId() const;
+    crds::RecordingOptions recordingOptions() const;  // 原始波形 TDMS 模式与单文件上限（开始录制时生效）
 
     // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKeyOf）；τ0 = 0 时标识清空
     void setTau0us(double tau0_us, const QString &calibrationKey);
@@ -75,6 +76,7 @@ private:
     QLineEdit *m_tau0Key = nullptr;  // 隐藏：τ0 所属采集卡的标识，随参数保存
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;
+    QComboBox *m_rawTdms = nullptr;  // 原始波形 TDMS：下标与 crds::RawTdmsMode 一致
     crds::DigitizerChoice m_openedChoice;  // 当前实际打开的采集卡（工作台告知）
     QString m_openedKey;                   // 它的实际标识；空 = 未知
 };
