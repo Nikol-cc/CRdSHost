@@ -17,6 +17,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QVBoxLayout>
@@ -36,6 +37,9 @@ QFormLayout *group(QBoxLayout *parent, const QString &title)
     parent->addWidget(g);
     return f;
 }
+
+// “查找设备”按钮的对象名：只在类型选 NI-DAQmx 时可用（updateDeviceWidgets）
+const char kFindDevButton[] = "findDevButton";
 
 } // namespace
 
@@ -59,8 +63,38 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     const crds::ProcParams pp;
     const crds::SimParams sp;
 
+    // ---- 采集卡（规格书 3.2-1：按序列号识别、多卡切换）----
+    QFormLayout *f = group(left, u("采集卡"));
+    m_devKind = new QComboBox;
+    // 下标顺序固定（模板里存的是下标）：0 仿真卡，1 NI-DAQmx
+    m_devKind->addItem(u("仿真卡"), QString::fromLatin1(crds::digitizerKindKey(crds::DigitizerKind::Sim)));
+    m_devKind->addItem(u("NI-DAQmx（PCIe-6363 样机）"),
+                       QString::fromLatin1(crds::digitizerKindKey(crds::DigitizerKind::Daqmx)));
+    m_fields.insert(QStringLiteral("dev.kind"), m_devKind);
+    f->addRow(u("类型"), m_devKind);
+    m_devSerial = new QLineEdit;
+    m_devSerial->setPlaceholderText(u("空 = 第一张卡；如 0x1A2B3C4D"));
+    m_devSerial->setToolTip(u("按 NI MAX 显示的十六进制序列号填写，建议加 0x 前缀"));
+    m_fields.insert(QStringLiteral("dev.serial"), m_devSerial);
+    auto *findDev = new QPushButton(u("查找设备"));
+    // 仿真卡不经过 NI 驱动：类型选仿真卡时按钮不可用，避免在没装 NI-DAQmx 的电脑上弹出驱动错误
+    findDev->setObjectName(QString::fromLatin1(kFindDevButton));
+    findDev->setToolTip(u("列出本机的 NI-DAQmx 设备（类型选 NI-DAQmx 时可用，需要安装 NI-DAQmx 驱动）"));
+    auto *serialRow = new QHBoxLayout;
+    serialRow->addWidget(m_devSerial, 1);
+    serialRow->addWidget(findDev);
+    f->addRow(u("序列号"), serialRow);
+    connect(findDev, &QPushButton::clicked, this, &ParamPage::listDevicesRequested);
+    m_devTtlWave = check(f, "dev.ttlWave", u("同时采 TTL 波形（ai1）"), false);
+    m_devTtlWave->setToolTip(u("TTL 始终接 PFI0 作触发；勾选后另用 ai1 采 TTL 波形供显示，"
+                               "6363 两路平分采样率，每路最高 0.5 MS/s"));
+    auto *devHint = new QLabel(u("更换后在“硬件自检”或“开始采集”时生效"));
+    devHint->setStyleSheet(QStringLiteral("color:#777;"));
+    f->addRow(QString(), devHint);
+    connect(m_devKind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { updateDeviceWidgets(); });
+
     // ---- 采集 ----
-    QFormLayout *f = group(left, u("采集参数"));
+    f = group(left, u("采集参数"));
     dbl(f, "acq.sampleRate", u("采样速率"), 0.001, 80.0, ac.sampleRate / 1e6, 3, u(" MSa/s"));
     integer(f, "acq.recordLength", u("单次采集点数"), 16, crds::kMaxRecordLength, ac.recordLength);
     integer(f, "acq.preTrigger", u("触发前点数"), 0, crds::kMaxRecordLength, ac.preTrigger);
@@ -96,7 +130,16 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     dbl(f, "phys.d", u("样品厚度"), 0.0, 1000.0, pp.phys.sampleThickness_m * 1e3, 3, u(" mm"));
     sciEdit(f, "phys.resp", u("探测器响应 (V/W)"), pp.phys.detectorResponse_V_per_W);
     sciEdit(f, "phys.frontT", u("前腔镜透射率"), pp.phys.frontMirrorT);
-    dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
+    m_tau0 = dbl(f, "phys.tau0", u("空腔 τ0（0=未标定）"), 0.0, 1e6, pp.phys.tau0_us, 3, u(" µs"));
+    m_tau0->setToolTip(u("空腔标定值只用于标定时实际使用的那张采集卡（按类型和实际序列号区分），"
+                         "换到其他采集卡时自动清零"));
+    // τ0 是在哪张采集卡上标定的（crds::calibrationKeyOf）：不显示，随参数存进 QSettings 和模板
+    m_tau0Key = new QLineEdit(this);
+    m_tau0Key->hide();
+    m_fields.insert(QStringLiteral("phys.tau0Key"), m_tau0Key);
+    // 手动修改 τ0：视为参数页当前所选采集卡的标定值。程序回填和加载设置 / 模板时屏蔽信号，不走这里
+    connect(m_tau0, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this](double v) { m_tau0Key->setText(v > 0.0 ? manualTau0Key() : QString()); });
     sciEdit(f, "phys.kPeak", u("峰值吸收系数 (cm⁻¹/ppm)"), pp.phys.kPeak);
     integer(f, "phys.groups", u("重复测量组数"), 1, 100000, pp.phys.repeatGroups);
 
@@ -177,6 +220,17 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     connect(load, &QPushButton::clicked, this, &ParamPage::loadTemplate);
 
     loadSettings();
+    updateDeviceWidgets();
+}
+
+void ParamPage::updateDeviceWidgets()
+{
+    const bool ni = m_devKind->currentIndex() == 1;
+    m_devSerial->setEnabled(ni);
+    m_devTtlWave->setEnabled(ni);
+    // 仿真卡不需要查找 NI 设备（PR #30 负责人验收：选仿真卡时点“查找设备”也弹出 NI 驱动错误）
+    if (auto *findDev = findChild<QPushButton *>(QString::fromLatin1(kFindDevButton)))
+        findDev->setEnabled(ni);
 }
 
 QDoubleSpinBox *ParamPage::dbl(QFormLayout *f, const QString &key, const QString &label, double lo, double hi,
@@ -253,6 +307,15 @@ double ParamPage::sci(const QString &key) const
     return w ? QLocale::c().toDouble(w->text()) : 0.0;
 }
 
+crds::DigitizerChoice ParamPage::digitizerChoice() const
+{
+    crds::DigitizerChoice c;
+    c.kind = crds::digitizerKindFromKey(m_devKind->currentData().toString().toStdString());
+    c.serial = m_devSerial->text().trimmed().toStdString();
+    c.daqmx.acquireTtl = m_devTtlWave->isChecked();
+    return c;
+}
+
 crds::AcqConfig ParamPage::acqConfig() const
 {
     crds::AcqConfig c;
@@ -326,11 +389,35 @@ QString ParamPage::sampleId() const
     return m_sample->text();
 }
 
-void ParamPage::setTau0us(double tau0_us)
+void ParamPage::setTau0us(double tau0_us, const QString &calibrationKey)
 {
-    if (auto *w = qobject_cast<QDoubleSpinBox *>(m_fields.value(QStringLiteral("phys.tau0"))))
-        w->setValue(tau0_us);
+    {
+        const QSignalBlocker block(m_tau0);  // 程序回填，不当作手动输入
+        m_tau0->setValue(tau0_us);
+    }
+    m_tau0Key->setText(tau0_us > 0.0 ? calibrationKey : QString());
     saveSettings();
+}
+
+QString ParamPage::tau0CalibrationKey() const
+{
+    return m_tau0Key->text();
+}
+
+void ParamPage::setOpenedDigitizer(const crds::DigitizerChoice &choice, const QString &calibrationKey)
+{
+    m_openedChoice = choice;
+    m_openedKey = calibrationKey;
+}
+
+QString ParamPage::manualTau0Key() const
+{
+    const crds::DigitizerChoice c = digitizerChoice();
+    // 参数页所选就是当前打开的卡：记在实际卡名下（序列号留空时也能确定是哪张卡，PR #30 第 3 轮审查 P2）
+    if (!m_openedKey.isEmpty() && crds::sameDigitizerChoice(c, m_openedChoice))
+        return m_openedKey;
+    // 否则按所选算；序列号留空（第一张卡）时打开前不知道是哪张，标识为空（不会被恢复使用）
+    return QString::fromStdString(crds::calibrationKey(c));
 }
 
 QJsonObject ParamPage::toJson() const
@@ -356,6 +443,8 @@ QJsonObject ParamPage::toJson() const
 
 void ParamPage::fromJson(const QJsonObject &o)
 {
+    // 加载的 τ0 与它的采集卡标识一起恢复，不当作手动输入
+    const QSignalBlocker blockTau0(m_tau0);
     for (auto it = o.constBegin(); it != o.constEnd(); ++it) {
         QWidget *w = m_fields.value(it.key());
         if (!w)
@@ -366,11 +455,16 @@ void ParamPage::fromJson(const QJsonObject &o)
             x2->setValue(it.value().toInt(x2->value()));
         else if (auto *x3 = qobject_cast<QCheckBox *>(w))
             x3->setChecked(it.value().toBool(x3->isChecked()));
-        else if (auto *x4 = qobject_cast<QComboBox *>(w))
-            x4->setCurrentIndex(it.value().toInt(x4->currentIndex()));
-        else if (auto *x5 = qobject_cast<QLineEdit *>(w))
+        else if (auto *x4 = qobject_cast<QComboBox *>(w)) {
+            const int idx = it.value().toInt(x4->currentIndex());
+            if (idx >= 0 && idx < x4->count())  // 越界的下标（模板来自更新的版本）保持原值
+                x4->setCurrentIndex(idx);
+        } else if (auto *x5 = qobject_cast<QLineEdit *>(w))
             x5->setText(it.value().toString(x5->text()));
     }
+    // 旧版本的设置或模板只有 τ0、没有标识：来源不明，切到真卡时会被清零
+    if (o.contains(QStringLiteral("phys.tau0")) && !o.contains(QStringLiteral("phys.tau0Key")))
+        m_tau0Key->clear();
 }
 
 void ParamPage::saveSettings() const

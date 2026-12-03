@@ -31,6 +31,8 @@ signals:
 
 private:
     void applyParams();
+    bool ensureDigitizer();  // 参数页选的采集卡与当前不同时重建；失败弹窗并保留原采集卡
+    void showDevices();      // “查找设备”：列出 NI-DAQmx 设备
     bool runSelfTest(bool quietIfOk);
     void startAcq();
     void stopAcq();
@@ -57,4 +59,7 @@ private:
     QAction *m_aRecord;
     QHash<int, qint64> m_lastPopupMs;  // 同类告警 5 秒内只弹一次
     bool m_calibrating = false;
+    // 仿真卡上空腔标定得到的 τ0（µs）：只在本次运行的仿真卡上使用，不写入参数页；换卡时清零
+    double m_simTau0us = 0.0;
+    double m_loggedSimTau0us = 0.0;  // 上次写日志的仿真 τ0，避免每次应用参数都刷日志
 };

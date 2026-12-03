@@ -21,6 +21,7 @@ add_library(crds_core STATIC
     src/acq/SimDigitizer.cpp  src/acq/SimDigitizer.h
     src/acq/DaqmxApi.cpp      src/acq/DaqmxApi.h
     src/acq/DaqmxDigitizer.cpp src/acq/DaqmxDigitizer.h
+    src/acq/DigitizerFactory.cpp src/acq/DigitizerFactory.h
     src/dsp/Dsp.cpp           src/dsp/Dsp.h
     src/algo/ExpFit.cpp       src/algo/ExpFit.h
     src/algo/Analysis.h
@@ -61,6 +62,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_daqmx_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_daqmx_tests COMMAND crds_daqmx_tests)
+
+    # 采集卡工厂（S2.3）：类型切换、按序列号选卡、驱动缺失、驱动函数表共享所有权
+    add_executable(crds_factory_tests tests/factory_tests.cpp)
+    target_link_libraries(crds_factory_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_factory_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_factory_tests COMMAND crds_factory_tests)
 
     # 与 FPGA 前期仿真参考向量交叉验证拟合与反演（参考向量存在时才加入）
     get_filename_component(CRDS_FPGA_VECTORS "${CMAKE_CURRENT_SOURCE_DIR}/../firmware/reference/vectors" ABSOLUTE)

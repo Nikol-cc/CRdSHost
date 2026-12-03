@@ -11,9 +11,12 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSignalBlocker>
+#include <QStringList>
 #include <QTabWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace {
 
@@ -23,6 +26,13 @@ QString u(const char *s)
 }
 
 const char *kLevelName[] = {"DEBUG", "INFO", "WARN", "ERROR"};
+
+// 当前实际打开的采集卡的标定标识：NI 卡按驱动读回的实际序列号，序列号留空（第一张卡）时也能区分
+// 换了设备的情况（PR #30 第 3 轮审查 P2）；读不到序列号时为空，τ0 不会被恢复使用
+std::string openedKey(CrdsEngineQt *engine)
+{
+    return crds::calibrationKeyOf(engine->engine().digitizer());
+}
 
 } // namespace
 
@@ -77,11 +87,13 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     connect(m_engine, &CrdsEngineQt::faultRaised, this, &CrdsWorkbench::onFault);
     connect(m_engine, &CrdsEngineQt::logMessage, this, &CrdsWorkbench::appendLog);
     connect(m_params, &ParamPage::applyRequested, this, &CrdsWorkbench::applyParams);
+    connect(m_params, &ParamPage::listDevicesRequested, this, &CrdsWorkbench::showDevices);
     connect(m_params, &ParamPage::simParamsChanged, this, [this] {
         if (crds::SimDigitizer *sim = m_engine->simDigitizer())
             sim->setSimParams(currentSimParams());  // 标定期间保持空腔覆盖
     });
 
+    m_params->setOpenedDigitizer(m_engine->digitizerChoice(), QString::fromStdString(openedKey(m_engine)));
     applyParams();
     updateButtons();
     appendLog(1, u("CRDS 工作台已启动，当前采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
@@ -101,20 +113,100 @@ void CrdsWorkbench::applyParams()
     if (sim) {
         const crds::SimParams sp = currentSimParams();  // 标定期间保持空腔覆盖
         sim->setSimParams(sp);
-        // 仿真模式下 τ0 未标定时，直接用仿真腔参数算出的真值，开箱即可看到浓度
-        if (p.phys.tau0_us <= 0.0) {
-            p.phys.tau0_us = crds::tau0Seconds(sp) * 1e6;
-            m_params->setTau0us(p.phys.tau0_us);
-            appendLog(1, u("仿真模式：τ0 取仿真腔理论值 %1 µs（可点“空腔标定”实测）").arg(p.phys.tau0_us, 0, 'f', 3));
+        // 仿真卡：τ0 用本次在仿真卡上标定的值，没有则用仿真腔理论值，开箱即可看到浓度。
+        // 只下发给引擎、不写入参数页：参数页的 τ0 只保存真实空腔的标定值，
+        // 否则换成真卡后仿真值会被当成已标定的 τ0 使用（PR #30 审查 P1）
+        p.phys.tau0_us = m_simTau0us > 0.0 ? m_simTau0us : crds::tau0Seconds(sp) * 1e6;
+        if (std::fabs(p.phys.tau0_us - m_loggedSimTau0us) > 1e-9) {
+            m_loggedSimTau0us = p.phys.tau0_us;
+            appendLog(1, (m_simTau0us > 0.0 ? u("仿真卡：τ0 用本次空腔标定值 %1 µs（不写入参数页）")
+                                             : u("仿真卡：τ0 取仿真腔理论值 %1 µs（不写入参数页，可点“空腔标定”实测）"))
+                             .arg(p.phys.tau0_us, 0, 'f', 3));
         }
+    } else if (!crds::tau0AppliesTo(p.phys.tau0_us, m_params->tau0CalibrationKey().toStdString(),
+                                    openedKey(m_engine))) {
+        // 真卡：参数页的 τ0 不是在当前实际打开的采集卡上标定的（例如另一张 NI 卡的值），不下发（PR #30 审查 P2）
+        p.phys.tau0_us = 0.0;
     }
     m_engine->engine().setParams(p);
     if (m_engine->running())
         appendLog(1, u("参数已应用（采集参数需停止后重新开始才生效）"));
 }
 
+bool CrdsWorkbench::ensureDigitizer()
+{
+    if (m_engine->running())
+        return true;  // 采集中不切换（自检、开始按钮此时本来就禁用）
+    const crds::DigitizerChoice choice = m_params->digitizerChoice();
+    if (crds::sameDigitizerChoice(choice, m_engine->digitizerChoice()))
+        return true;
+    QString err;
+    if (!m_engine->setDigitizer(choice, &err)) {
+        const QString cur = QString::fromStdString(m_engine->engine().digitizer()->model());
+        appendLog(3, u("切换采集卡失败：%1").arg(err));
+        QApplication::beep();
+        QMessageBox::warning(this, u("无法切换采集卡"), u("%1\n\n当前仍使用：%2").arg(err, cur));
+        return false;
+    }
+    appendLog(1, u("已切换采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
+    const std::string curKey = openedKey(m_engine);
+    m_params->setOpenedDigitizer(m_engine->digitizerChoice(), QString::fromStdString(curKey));
+    // 引擎换卡时已清除 τ0；上一张卡（含仿真卡）的标定值不能用于新卡
+    m_simTau0us = 0.0;
+    m_loggedSimTau0us = 0.0;
+    if (!m_engine->simDigitizer()) {
+        // 参数页的 τ0 只用于标定它的那张实际采集卡：另一张 NI 卡的标定值（包括序列号留空、
+        // 但实际接的卡已经换了）、仿真卡上的值、旧版本保存的来源不明的值（可能是仿真理论值）都清零
+        // （PR #30 审查 P1 / 第 2、3 轮 P2）
+        const double tau0 = m_params->procParams().phys.tau0_us;
+        const QString savedKey = m_params->tau0CalibrationKey();
+        if (tau0 > 0.0 && !crds::tau0AppliesTo(tau0, savedKey.toStdString(), curKey)) {
+            m_params->setTau0us(0.0, QString());
+            if (curKey.empty())
+                appendLog(2, u("读不到当前采集卡的序列号，无法确认参数页 τ0 = %1 µs 是否在这张卡上标定，已清零")
+                                 .arg(tau0, 0, 'f', 3));
+            else if (savedKey.isEmpty())
+                appendLog(2, u("参数页 τ0 = %1 µs 没有记录是在哪张采集卡上标定的（旧版本保存，可能是仿真理论值），"
+                               "不能用于当前采集卡，已清零")
+                                 .arg(tau0, 0, 'f', 3));
+            else
+                appendLog(2, u("参数页 τ0 = %1 µs 是在另一张采集卡（%2）上标定的，不能用于当前采集卡（%3），已清零")
+                                 .arg(tau0, 0, 'f', 3)
+                                 .arg(savedKey, QString::fromStdString(curKey)));
+        }
+        if (m_params->procParams().phys.tau0_us <= 0.0)
+            appendLog(2, u("当前采集卡尚未做空腔标定（τ0 = 0）：吸收系数、损耗和浓度不计算。请在空腔状态下开始采集后点“空腔标定”"));
+    }
+    applyParams();  // 换成仿真卡时要重新下发仿真参数；换成真卡时下发属于这张卡的 τ0
+    return true;
+}
+
+void CrdsWorkbench::showDevices()
+{
+    QString err;
+    const auto devs = m_engine->listDaqmxDevices(m_params->digitizerChoice(), &err);
+    if (!err.isEmpty()) {
+        QMessageBox::warning(this, u("查找 NI 设备"), err);
+        return;
+    }
+    if (devs.empty()) {
+        QMessageBox::information(this, u("查找 NI 设备"), u("NI-DAQmx 驱动已加载，但未找到任何设备"));
+        return;
+    }
+    QStringList lines;
+    for (const auto &d : devs)
+        lines << u("%1    %2    S/N 0x%3")
+                     .arg(QString::fromStdString(d.name), QString::fromStdString(d.product),
+                          QString::number(d.serial, 16).toUpper());
+    appendLog(1, u("NI-DAQmx 设备：%1").arg(lines.join(u("；"))));
+    QMessageBox::information(this, u("查找 NI 设备"),
+                             lines.join(QLatin1Char('\n')) + u("\n\n把要用的序列号（含 0x）填到“序列号”一栏"));
+}
+
 bool CrdsWorkbench::runSelfTest(bool quietIfOk)
 {
+    if (!ensureDigitizer())
+        return false;
     const auto items = m_engine->engine().selfTest(m_params->acqConfig());
     bool allOk = true;
     QStringList lines;
@@ -135,6 +227,8 @@ bool CrdsWorkbench::runSelfTest(bool quietIfOk)
 
 void CrdsWorkbench::startAcq()
 {
+    if (!ensureDigitizer())
+        return;
     applyParams();
     if (!runSelfTest(true))
         return;
@@ -187,6 +281,14 @@ void CrdsWorkbench::abortCalibration()
 void CrdsWorkbench::toggleRecording(bool on)
 {
     if (on) {
+        // 先换到参数页选的采集卡，录制文件里记下的才是实际采集数据的卡；
+        // 录制开始后换卡会被拒绝（PR #30 审查 P2）
+        if (!ensureDigitizer()) {
+            const QSignalBlocker b(m_aRecord);
+            m_aRecord->setChecked(false);
+            updateButtons();
+            return;
+        }
         std::string err;
         if (!m_engine->engine().startRecording(m_params->dataRoot().toStdString(), m_params->sampleId().toStdString(),
                                                &err)) {
@@ -234,10 +336,24 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
     if (m_calibrating && !m_engine->engine().calibrating()) {
         m_calibrating = false;
         const double tau0 = m_engine->engine().stats().tau0_us;  // 重新读取，s 可能是标定完成前的快照
-        m_params->setTau0us(tau0);
-        if (crds::SimDigitizer *sim = m_engine->simDigitizer())
+        if (crds::SimDigitizer *sim = m_engine->simDigitizer()) {
+            // 仿真卡的标定值只在本次运行的仿真卡上使用，不写入参数页（参数页只存真实空腔的 τ0）
+            m_simTau0us = tau0;
+            m_loggedSimTau0us = tau0;
             sim->setSimParams(m_params->simParams());  // 恢复仿真浓度
-        QMessageBox::information(this, u("空腔标定完成"), u("τ0 = %1 µs，已写入参数页").arg(tau0, 0, 'f', 4));
+            QMessageBox::information(this, u("空腔标定完成"),
+                                     u("τ0 = %1 µs（仿真卡，仅本次运行使用，不写入参数页）").arg(tau0, 0, 'f', 4));
+        } else {
+            // 记下标定所用的实际采集卡（按驱动读回的序列号），换到别的卡时不会沿用（PR #30 审查 P2）
+            const QString key = QString::fromStdString(openedKey(m_engine));
+            m_params->setTau0us(tau0, key);
+            if (key.isEmpty())
+                appendLog(2, u("读不到当前采集卡的序列号：本次标定值只在本次运行使用，下次“应用参数”或换卡后不会沿用"));
+            QMessageBox::information(this, u("空腔标定完成"),
+                                     u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）")
+                                         .arg(tau0, 0, 'f', 4)
+                                         .arg(key.isEmpty() ? u("（序列号未知）") : key));
+        }
         updateButtons();
     }
     if (!m_engine->running() && m_aStop->isEnabled())

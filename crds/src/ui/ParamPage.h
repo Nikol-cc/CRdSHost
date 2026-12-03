@@ -1,7 +1,8 @@
-// 参数页：采集、预处理、拟合报警、物理常量、仿真、存储（规格书 3.2-3、3.4）
+// 参数页：采集卡、采集、预处理、拟合报警、物理常量、仿真、存储（规格书 3.2-1、3.2-3、3.4）
 // 所有控件按 key 注册，整页参数可以存成 JSON 模板一键调取（规格书 3.4-2）
 #pragma once
 
+#include "acq/DigitizerFactory.h"
 #include "acq/SimModel.h"
 #include "engine/CrdsEngine.h"
 
@@ -14,6 +15,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLineEdit;
+class QPushButton;
 class QSpinBox;
 
 class ParamPage : public QWidget {
@@ -21,13 +23,20 @@ class ParamPage : public QWidget {
 public:
     explicit ParamPage(QWidget *parent = nullptr);
 
+    crds::DigitizerChoice digitizerChoice() const;
     crds::AcqConfig acqConfig() const;
     crds::ProcParams procParams() const;
     crds::SimParams simParams() const;
     QString dataRoot() const;
     QString sampleId() const;
 
-    void setTau0us(double tau0_us);  // 空腔标定后回填
+    // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKeyOf）；τ0 = 0 时标识清空
+    void setTau0us(double tau0_us, const QString &calibrationKey);
+    // 参数页 τ0 是在哪张采集卡上标定的；空 = 来源不明（旧版本保存、序列号留空且未打开过）
+    QString tau0CalibrationKey() const;
+    // 工作台告知当前实际打开的采集卡（选择 + 按实际卡算的标识）。手动修改 τ0 时，
+    // 若参数页所选就是这张卡，τ0 记在实际卡名下（序列号留空时也能确定是哪张卡）
+    void setOpenedDigitizer(const crds::DigitizerChoice &choice, const QString &calibrationKey);
 
     QJsonObject toJson() const;
     void fromJson(const QJsonObject &o);
@@ -36,7 +45,8 @@ public:
 
 signals:
     void applyRequested();
-    void simParamsChanged();     // 仿真参数（含故障注入）改动后立即生效
+    void simParamsChanged();      // 仿真参数（含故障注入）改动后立即生效
+    void listDevicesRequested();  // 点了“查找设备”
 
 private:
     QDoubleSpinBox *dbl(QFormLayout *f, const QString &key, const QString &label, double lo, double hi, double val,
@@ -52,9 +62,19 @@ private:
 
     void saveTemplate();
     void loadTemplate();
+    void updateDeviceWidgets();  // 仿真卡时禁用序列号、查找设备等 NI 专用控件
+    QString manualTau0Key() const;  // 手动输入的 τ0 归属哪张采集卡
 
     QMap<QString, QWidget *> m_fields;
+    QComboBox *m_devKind = nullptr;
+    QLineEdit *m_devSerial = nullptr;
+    QPushButton *m_findDev = nullptr;  // “查找设备”：仅 NI 卡可用
+    QCheckBox *m_devTtlWave = nullptr;
     QComboBox *m_edge = nullptr;
+    QDoubleSpinBox *m_tau0 = nullptr;
+    QLineEdit *m_tau0Key = nullptr;  // 隐藏：τ0 所属采集卡的标识，随参数保存
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;
+    crds::DigitizerChoice m_openedChoice;  // 当前实际打开的采集卡（工作台告知）
+    QString m_openedKey;                   // 它的实际标识；空 = 未知
 };
