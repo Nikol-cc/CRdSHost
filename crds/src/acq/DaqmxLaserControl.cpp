@@ -1,6 +1,7 @@
 #include "DaqmxLaserControl.h"
 
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <utility>
 
@@ -12,6 +13,30 @@ void setErr(std::string *err, const std::string &msg)
 {
     if (err)
         *err = msg;
+}
+
+bool isDigit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+char lowerAscii(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+// 从 pos 起匹配不区分大小写的关键字 kw，再跟 1～3 位数字；成功时 pos 移到数字之后
+bool matchKeywordNumber(const std::string &s, std::size_t &pos, const char *kw)
+{
+    for (const char *k = kw; *k; ++k, ++pos) {
+        if (pos >= s.size() || lowerAscii(s[pos]) != *k)
+            return false;
+    }
+    const std::size_t start = pos;
+    while (pos < s.size() && isDigit(s[pos]))
+        ++pos;
+    const std::size_t digits = pos - start;
+    return digits >= 1 && digits <= 3;
 }
 
 } // namespace
@@ -45,6 +70,19 @@ std::string DaqmxLaserControl::doPhysicalLine() const
     return m_opt.device + "/" + m_opt.emissionLine;
 }
 
+bool DaqmxLaserControl::isSingleDigitalLine(const std::string &line)
+{
+    std::size_t pos = 0;
+    if (!matchKeywordNumber(line, pos, "port"))
+        return false;
+    if (pos >= line.size() || line[pos] != '/')
+        return false;
+    ++pos;
+    if (!matchKeywordNumber(line, pos, "line"))
+        return false;
+    return pos == line.size();
+}
+
 bool DaqmxLaserControl::validateOptions(const DaqmxLaserOptions &opt, std::string *err)
 {
     if (opt.device.empty()) {
@@ -66,6 +104,12 @@ bool DaqmxLaserControl::validateOptions(const DaqmxLaserOptions &opt, std::strin
     }
     if (!std::isfinite(opt.writeTimeoutS) || opt.writeTimeoutS <= 0.0) {
         setErr(err, "激光控制：写入超时必须大于 0");
+        return false;
+    }
+    // DO 每根线需要一个字节，本类只写一个字节：范围、列表或整个端口会让驱动越界读取并改动其他输出线
+    if (!opt.emissionLine.empty() && !isSingleDigitalLine(opt.emissionLine)) {
+        setErr(err, "激光控制：出光控制线 “" + opt.emissionLine
+                        + "” 必须是单根物理线，格式 portN/lineM（例如 port0/line0），不支持范围、列表或整个端口");
         return false;
     }
     return true;
@@ -170,6 +214,7 @@ bool DaqmxLaserControl::setVoltage(double volts, std::string *err)
 
 bool DaqmxLaserControl::writeEmission(bool on, std::string *err)
 {
+    // 只写一个字节：validateOptions 已保证 DO 任务恰好对应一根物理线
     const daqmx::uInt8 level = static_cast<daqmx::uInt8>((on == m_opt.emissionActiveHigh) ? 1 : 0);
     daqmx::int32 written = 0;
     if (!check(m_api->WriteDigitalLines(m_doTask, 1, 1, m_opt.writeTimeoutS, daqmx::Val_GroupByChannel, &level,

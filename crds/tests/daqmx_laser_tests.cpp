@@ -1,6 +1,6 @@
 // NI-DAQmx 激光控制（S2.9b-1）测试：用假驱动函数表模拟 6363 的 AO / DO，CI 上即可运行。
 // 覆盖：通道与量程、写电压、越界与非有限值不调驱动、驱动失败保持原值、打开时关断出光、高 / 低电平有效、
-// 关闭时关断并清任务、缺函数、未配置出光线、选项校验、LaserScanner 驱动一周期
+// 关闭时关断并清任务、缺函数、未配置出光线、出光线必须是单根物理线、选项校验、LaserScanner 驱动一周期
 #include "acq/AuxDevices.h"
 #include "acq/DaqmxApi.h"
 #include "acq/DaqmxLaserControl.h"
@@ -367,6 +367,72 @@ void testOpenFailures()
     }
 }
 
+void testEmissionLineMustBeSingle()
+{
+    std::printf("出光控制线必须是单根物理线：范围、列表、整个端口等在建任务前拒绝\n");
+    // 合法
+    CHECK(DaqmxLaserControl::isSingleDigitalLine("port0/line0"));
+    CHECK(DaqmxLaserControl::isSingleDigitalLine("port0/line3"));
+    CHECK(DaqmxLaserControl::isSingleDigitalLine("port2/line31"));
+    CHECK(DaqmxLaserControl::isSingleDigitalLine("Port1/Line7"));  // NI 通道名不区分大小写
+    // 不合法：NI 能接受但对应多根线，或格式不对
+    const char *bad[] = {
+        "port0/line0:1",            // 范围
+        "port0/line0:7",
+        "port0/line0,port0/line1",  // 列表
+        "port0/line0, port0/line1",
+        "port0",                    // 整个端口
+        "port0/",
+        "port0/line",
+        "port0/linex",
+        "port0/line0/",
+        "/port0/line0",
+        "Dev1/port0/line0",         // 设备名应放在 device，不要重复
+        "line0",
+        "PFI0",
+        "port0/line0 ",             // 空白
+        " port0/line0",
+        "port0 /line0",
+        "port0/line1234",           // 数字过长
+        "portx/line0",
+        "",
+    };
+    for (const char *s : bad) {
+        if (DaqmxLaserControl::isSingleDigitalLine(s))
+            std::printf("  误判为单根线：\"%s\"\n", s);
+        CHECK(!DaqmxLaserControl::isSingleDigitalLine(s));
+    }
+
+    // open() 在建任务前拒绝，驱动完全不被调用（修复前会建 DO 任务并只给一个字节，驱动越界读取）
+    Fake f;
+    g = &f;
+    const dq::Api api = fakeApi();
+    const char *rejected[] = {"port0/line0:1", "port0", "port0/line0,port0/line1"};
+    for (const char *s : rejected) {
+        DaqmxLaserOptions o = withLine();
+        o.emissionLine = s;
+        std::string err;
+        CHECK(!DaqmxLaserControl::validateOptions(o, &err));
+        CHECK(contains(err, "单根物理线"));
+        CHECK(contains(err, s));
+        DaqmxLaserControl lc(&api, o);
+        err.clear();
+        CHECK(!lc.open(&err));
+        CHECK(!lc.isOpen());
+        CHECK(contains(err, "单根物理线"));
+    }
+    CHECK(f.created == 0);
+    CHECK(f.doLines.empty());
+    CHECK(f.doWrites.empty());
+    CHECK(f.cleared.empty());
+
+    // 空字符串表示不由本卡控制出光，仍然合法
+    DaqmxLaserOptions none = withLine();
+    none.emissionLine.clear();
+    std::string err;
+    CHECK(DaqmxLaserControl::validateOptions(none, &err));
+}
+
 void testNoEmissionLine()
 {
     std::printf("未配置出光控制线：只建 AO 任务，setEmission 返回 false\n");
@@ -437,6 +503,7 @@ int main()
     testActiveLow();
     testCloseTurnsOffAndClears();
     testOpenFailures();
+    testEmissionLineMustBeSingle();
     testNoEmissionLine();
     testScanner();
     std::printf("%d 项检查，%d 项失败\n", g_checks, g_failed);
