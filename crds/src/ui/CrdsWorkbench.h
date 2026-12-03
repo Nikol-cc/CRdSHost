@@ -1,4 +1,4 @@
-// CRDS 工作台：工具栏 + 虚拟示波器 / 分析看板 / 参数 / 日志 四个标签页
+// CRDS 工作台：工具栏 + 虚拟示波器 / 分析看板 / 离线分析 / 参数 / 日志 五个标签页
 // 可单独运行（workbench_main.cpp），也可以作为一个标签页嵌进现有 MainWindow。
 #pragma once
 
@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class AnalysisPage;
+class BatchPage;
 class CrdsEngineQt;
 class ParamPage;
 class QAction;
@@ -48,6 +49,7 @@ private:
     CrdsEngineQt *m_engine;
     ScopePage *m_scope;
     AnalysisPage *m_analysis;
+    BatchPage *m_batch;  // 离线批量分析（S2.7b）
     ParamPage *m_params;
     QPlainTextEdit *m_log;
     QTabWidget *m_tabs;
