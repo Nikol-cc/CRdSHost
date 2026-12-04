@@ -391,23 +391,41 @@ void CrdsWorkbench::onStats(const crds::EngineStats &s)
             m_simTau0us = tau0;
             m_loggedSimTau0us = tau0;
             sim->setSimParams(m_params->simParams());  // 恢复仿真浓度
-            QMessageBox::information(this, u("空腔标定完成"),
-                                     u("τ0 = %1 µs（仿真卡，仅本次运行使用，不写入参数页）").arg(tau0, 0, 'f', 4));
+            showCalibrationDone(u("τ0 = %1 µs（仿真卡，仅本次运行使用，不写入参数页）").arg(tau0, 0, 'f', 4));
         } else {
             // 记下标定所用的实际采集卡（按驱动读回的序列号），换到别的卡时不会沿用（PR #30 审查 P2）
             const QString key = QString::fromStdString(openedKey(m_engine));
             m_params->setTau0us(tau0, key);
             if (key.isEmpty())
                 appendLog(2, u("读不到当前采集卡的序列号：本次标定值只在本次运行使用，下次“应用参数”或换卡后不会沿用"));
-            QMessageBox::information(this, u("空腔标定完成"),
-                                     u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）")
-                                         .arg(tau0, 0, 'f', 4)
-                                         .arg(key.isEmpty() ? u("（序列号未知）") : key));
+            showCalibrationDone(u("τ0 = %1 µs，已写入参数页（只用于当前采集卡 %2）")
+                                    .arg(tau0, 0, 'f', 4)
+                                    .arg(key.isEmpty() ? u("（序列号未知）") : key));
         }
         updateButtons();
     }
     if (!m_engine->running() && m_aStop->isEnabled())
         updateButtons();  // 掉线等原因停止
+}
+
+void CrdsWorkbench::showCalibrationDone(const QString &text)
+{
+    // 这里在 CrdsEngineQt::drain() 发出的 statsUpdated 里执行，不能用模态框（QMessageBox::information）：
+    // 对话框不关，drain() 就不返回，后续接收计数、拟合结果都送不到报警判定，而 500 ms 报警定时器
+    // 仍在对话框的事件循环里运行，停留超过无数据超时就会误报采集中断（PR #73 审查 P2）。
+    // 所以用非模态框，同时写一条日志
+    appendLog(1, u("空腔标定完成：%1").arg(text));
+    QMessageBox *box = m_calibBox.data();
+    if (!box) {
+        box = new QMessageBox(QMessageBox::Information, u("空腔标定完成"), text, QMessageBox::Ok, this);
+        m_calibBox = box;
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+    } else {
+        box->setText(text);  // 上一次的提示还开着：换成最新结果，不叠窗口
+    }
+    box->show();
+    box->raise();
 }
 
 void CrdsWorkbench::onFault(int code, const QString &msg)

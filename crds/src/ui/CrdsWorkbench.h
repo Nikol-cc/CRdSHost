@@ -52,6 +52,8 @@ private:
     crds::SimParams currentSimParams() const;  // 参数页的仿真参数；标定期间叠加空腔覆盖
     void onFault(int code, const QString &msg);
     void onStats(const crds::EngineStats &s);
+    // 空腔标定完成提示：非模态（在 drain() 的信号里执行，模态框会卡住数据送达，误报采集中断）
+    void showCalibrationDone(const QString &text);
     void appendLog(int level, const QString &text);
     void updateButtons();
 
@@ -85,6 +87,7 @@ private:
     // 仿真卡上空腔标定得到的 τ0（µs）：只在本次运行的仿真卡上使用，不写入参数页；换卡时清零
     double m_simTau0us = 0.0;
     double m_loggedSimTau0us = 0.0;  // 上次写日志的仿真 τ0，避免每次应用参数都刷日志
+    QPointer<QMessageBox> m_calibBox;  // 空腔标定完成提示（非模态）
 
     crds::alarm::Feed m_alarms;      // 报警判定，只在界面线程使用
     QLabel *m_alarmLamp = nullptr;   // 报警灯：绿色无报警；红色闪烁 = 未确认；红色常亮 = 已确认
