@@ -1,9 +1,10 @@
-// 参数页：采集卡、采集、预处理、拟合报警、物理常量、仿真、存储（规格书 3.2-1、3.2-3、3.4）
+// 参数页：采集卡、采集、预处理、拟合报警、物理常量、仿真、存储、报警（规格书 3.2-1、3.2-3、3.4、3.11-3）
 // 所有控件按 key 注册，整页参数可以存成 JSON 模板一键调取（规格书 3.4-2）
 #pragma once
 
 #include "acq/DigitizerFactory.h"
 #include "acq/SimModel.h"
+#include "engine/AlarmFeed.h"
 #include "engine/CrdsEngine.h"
 
 #include <QJsonObject>
@@ -30,6 +31,9 @@ public:
     QString dataRoot() const;
     QString sampleId() const;
     crds::RecordingOptions recordingOptions() const;  // 原始波形 TDMS 模式与单文件上限（开始录制时生效）
+    // 报警设置（S2.8b-2a）：SNR 门限取“拟合与报警”里的 SNR 报警阈值；点“应用参数”时生效
+    crds::alarm::Config alarmConfig() const;
+    crds::alarm::ConcSource alarmConcSource() const;
 
     // 空腔标定后回填（或清零），同时记下标定所用采集卡的标识（crds::calibrationKeyOf）；τ0 = 0 时标识清空
     void setTau0us(double tau0_us, const QString &calibrationKey);
@@ -77,6 +81,7 @@ private:
     QLineEdit *m_root = nullptr;
     QLineEdit *m_sample = nullptr;
     QComboBox *m_rawTdms = nullptr;  // 原始波形 TDMS：下标与 crds::RawTdmsMode 一致
+    QComboBox *m_alarmConc = nullptr;  // 浓度报警用哪个浓度：下标与 crds::alarm::ConcSource 一致
     crds::DigitizerChoice m_openedChoice;  // 当前实际打开的采集卡（工作台告知）
     QString m_openedKey;                   // 它的实际标识；空 = 未知
 };
