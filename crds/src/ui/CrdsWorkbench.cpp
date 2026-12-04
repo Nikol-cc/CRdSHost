@@ -6,6 +6,7 @@
 #include "ParamPage.h"
 #include "ScopePage.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDateTime>
 #include <QLabel>
@@ -14,6 +15,7 @@
 #include <QSignalBlocker>
 #include <QStringList>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 
@@ -33,6 +35,11 @@ const char *kLevelName[] = {"DEBUG", "INFO", "WARN", "ERROR"};
 std::string openedKey(CrdsEngineQt *engine)
 {
     return crds::calibrationKeyOf(engine->engine().digitizer());
+}
+
+QString nowText()
+{
+    return QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
 }
 
 } // namespace
@@ -61,6 +68,15 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
     m_aRecord = tb->addAction(u("● 录制"));
     m_aRecord->setCheckable(true);
     connect(m_aRecord, &QAction::toggled, this, &CrdsWorkbench::toggleRecording);
+    // 报警灯与确认 / 复位（规格书 3.11-3）
+    tb->addSeparator();
+    m_alarmLamp = new QLabel;
+    m_alarmLamp->setToolTip(u("浓度超限、光路失锁、采集中断报警；设置在参数页“报警”一组"));
+    tb->addWidget(m_alarmLamp);
+    m_aAlarmAck = tb->addAction(u("确认报警"), this, &CrdsWorkbench::acknowledgeAlarms);
+    m_aAlarmAck->setToolTip(u("消音、停止闪烁；报警条件仍在时报警保持"));
+    m_aAlarmReset = tb->addAction(u("复位报警"), this, &CrdsWorkbench::resetAlarms);
+    m_aAlarmReset->setToolTip(u("清除全部报警和计数，重新开始判定"));
     m_status = new QLabel;
     m_status->setStyleSheet(QStringLiteral("padding-left:16px;color:#444;"));
     tb->addWidget(m_status);
@@ -87,26 +103,43 @@ CrdsWorkbench::CrdsWorkbench(QWidget *parent) : QWidget(parent)
             m_scope->setTrueTau(sim->trueTauNow() * 1e6);
     });
     connect(m_engine, &CrdsEngineQt::rowsReady, m_analysis, &AnalysisPage::addRows);
+    connect(m_engine, &CrdsEngineQt::rowsReady, this, &CrdsWorkbench::onRowsForAlarm);
     connect(m_engine, &CrdsEngineQt::spectrumReady, m_analysis, &AnalysisPage::showSpectrum);
+    connect(m_engine, &CrdsEngineQt::spectrumReady, this,
+            [this](const QVector<crds::GroupRow> &, double conc, double concKalman) {
+                m_alarms.onSpectrum(conc, concKalman, concAvailable(), crds::nowMs());
+                processAlarmEvents();
+            });
     connect(m_engine, &CrdsEngineQt::statsUpdated, this, &CrdsWorkbench::onStats);
     connect(m_engine, &CrdsEngineQt::faultRaised, this, &CrdsWorkbench::onFault);
     connect(m_engine, &CrdsEngineQt::logMessage, this, &CrdsWorkbench::appendLog);
     connect(m_batch, &BatchPage::logMessage, this, &CrdsWorkbench::appendLog);
-    connect(m_params, &ParamPage::applyRequested, this, &CrdsWorkbench::applyParams);
+    connect(m_params, &ParamPage::applyRequested, this, [this] {
+        applyParams();
+        applyAlarmConfig();
+    });
     connect(m_params, &ParamPage::listDevicesRequested, this, &CrdsWorkbench::showDevices);
     connect(m_params, &ParamPage::simParamsChanged, this, [this] {
         if (crds::SimDigitizer *sim = m_engine->simDigitizer())
             sim->setSimParams(currentSimParams());  // 标定期间保持空腔覆盖
     });
 
+    m_alarmTimer = new QTimer(this);
+    m_alarmTimer->setInterval(500);
+    connect(m_alarmTimer, &QTimer::timeout, this, &CrdsWorkbench::alarmTick);
+    m_alarmTimer->start();
+
     m_params->setOpenedDigitizer(m_engine->digitizerChoice(), QString::fromStdString(openedKey(m_engine)));
     applyParams();
+    applyAlarmConfig();
     updateButtons();
+    updateAlarmLamp();
     appendLog(1, u("CRDS 工作台已启动，当前采集卡：%1").arg(QString::fromStdString(m_engine->engine().digitizer()->model())));
 }
 
 CrdsWorkbench::~CrdsWorkbench()
 {
+    m_alarmTimer->stop();
     m_engine->stop();
     m_engine->engine().stopRecording();
     m_params->saveSettings();
@@ -330,6 +363,8 @@ void CrdsWorkbench::calibrate()
 
 void CrdsWorkbench::onStats(const crds::EngineStats &s)
 {
+    // 接收计数在增长 = 采集卡还在送数据（与处理、拟合是否成功无关）
+    m_alarms.onReceivedCount(s.received, crds::nowMs());
     m_analysis->showStats(s);
     QString rec;
     if (m_aRecord->isChecked()) {
@@ -381,6 +416,10 @@ void CrdsWorkbench::onFault(int code, const QString &msg)
     const QString title = QString::fromUtf8(crds::faultName(fc));
     appendLog(fc == crds::FaultCode::LowSnr ? 2 : 3, QStringLiteral("[%1] %2").arg(title, msg));
 
+    // 掉线 / 触发丢失 / 断路 → 采集中断报警（声光 + 弹窗由报警负责）
+    m_alarms.onFault(fc, msg.toStdString(), crds::nowMs());
+    processAlarmEvents();
+
     if (fc == crds::FaultCode::DeviceLost) {
         // 规格书 3.10-4：掉线自动暂停，已采数据处理完并落盘
         abortCalibration();
@@ -388,6 +427,9 @@ void CrdsWorkbench::onFault(int code, const QString &msg)
         updateButtons();
     }
 
+    // 报警已经负责提示的故障不再单独弹窗，避免同一件事弹两个窗口
+    if (m_alarms.coversFault(fc))
+        return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - m_lastPopupMs.value(code, 0) < 5000)
         return;
@@ -417,4 +459,137 @@ void CrdsWorkbench::updateButtons()
     m_aStop->setEnabled(run);
     m_aSelfTest->setEnabled(!run);
     m_aCalib->setEnabled(run && !m_calibrating);
+    syncAlarmRunning();
+}
+
+// ---------------------------------------------------------------- 报警
+
+void CrdsWorkbench::applyAlarmConfig()
+{
+    std::string err;
+    if (!m_alarms.setConfig(m_params->alarmConfig(), m_params->alarmConcSource(), crds::nowMs(), &err)) {
+        const QString e = QString::fromStdString(err);
+        appendLog(3, u("报警设置无效，仍使用原来的报警设置：%1").arg(e));
+        QMessageBox::warning(this, u("报警设置无效"), u("%1\n\n仍使用原来的报警设置，请在参数页“报警”一组修改后重新应用。").arg(e));
+        return;
+    }
+    processAlarmEvents();  // 关闭某一类报警时，该类报警立即恢复
+    updateAlarmLamp();
+}
+
+bool CrdsWorkbench::concAvailable() const
+{
+    // τ0 未标定时引擎给出的浓度是 0；空腔标定期间腔内没有样品（仿真卡浓度临时置 0），都不判浓度
+    return !m_calibrating && m_engine->engine().stats().tau0_us > 0.0;
+}
+
+void CrdsWorkbench::onRowsForAlarm(const QVector<crds::FitRow> &rows)
+{
+    const bool avail = concAvailable();
+    const int64_t now = crds::nowMs();
+    for (const crds::FitRow &r : rows) {
+        crds::alarm::FitSample s;
+        s.valid = r.valid;
+        s.snr = r.snr;
+        s.fixedWavelength = r.scanIndex < 0;
+        s.conc_ppm = r.conc_ppm;
+        s.concKalman_ppm = r.concKalman_ppm;
+        m_alarms.onFit(s, avail, now);
+    }
+    processAlarmEvents();
+}
+
+void CrdsWorkbench::syncAlarmRunning()
+{
+    const bool run = m_engine->running();
+    if (m_alarms.running() != run)
+        m_alarms.setRunning(run, crds::nowMs());
+}
+
+void CrdsWorkbench::alarmTick()
+{
+    syncAlarmRunning();  // 掉线等原因停止时也及时告诉报警判定（停止后不做超时判定）
+    m_alarms.tick(crds::nowMs());
+    processAlarmEvents();
+    ++m_alarmPhase;
+    updateAlarmLamp();
+    if (m_alarms.monitor().soundOn() && m_alarmPhase % 2 == 0)
+        QApplication::beep();  // 未确认的报警每秒响一次，直到“确认报警”
+}
+
+void CrdsWorkbench::processAlarmEvents()
+{
+    const std::vector<crds::alarm::Event> events = m_alarms.takeEvents();
+    if (events.empty())
+        return;
+    for (const crds::alarm::Event &e : events) {
+        const QString msg = QString::fromStdString(e.message);
+        appendLog(e.raised ? 3 : 1, (e.raised ? u("[报警] ") : u("[报警恢复] ")) + msg);
+        if (e.raised) {
+            QApplication::beep();
+            showAlarmPopup(e.kind, msg);
+        } else if (QMessageBox *box = m_alarmBoxes[static_cast<size_t>(e.kind)].data()) {
+            // 弹窗还开着：补一行恢复信息，操作员能看到报警已经过去
+            box->setText(box->text() + u("\n%1  %2").arg(nowText(), msg));
+        }
+    }
+    updateAlarmLamp();
+}
+
+void CrdsWorkbench::showAlarmPopup(crds::alarm::Kind kind, const QString &text)
+{
+    QPointer<QMessageBox> &slot = m_alarmBoxes[static_cast<size_t>(kind)];
+    const QString line = u("%1  %2").arg(nowText(), text);
+    QMessageBox *box = slot.data();
+    if (!box) {
+        box = new QMessageBox(QMessageBox::Critical, u("报警：%1").arg(QString::fromUtf8(crds::alarm::kindName(kind))),
+                              line, QMessageBox::Ok, this);
+        slot = box;
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setModal(false);
+        if (QAbstractButton *ok = box->button(QMessageBox::Ok))
+            ok->setText(u("确认"));
+        // 关掉弹窗 = 确认这一类报警（消音），报警条件仍在时报警灯保持红色
+        connect(box, &QMessageBox::finished, this, [this, kind] {
+            m_alarms.monitor().acknowledge(kind);
+            updateAlarmLamp();
+        });
+    } else {
+        box->setText(line);  // 同一类再次报警：换成最新的内容
+    }
+    box->show();
+    box->raise();
+    box->activateWindow();
+}
+
+void CrdsWorkbench::acknowledgeAlarms()
+{
+    if (!m_alarms.monitor().soundOn())
+        return;
+    m_alarms.monitor().acknowledgeAll();
+    appendLog(1, u("报警已确认（消音）：%1").arg(QString::fromStdString(m_alarms.statusText())));
+    updateAlarmLamp();
+}
+
+void CrdsWorkbench::resetAlarms()
+{
+    m_alarms.monitor().reset(crds::nowMs());
+    processAlarmEvents();  // 每类正在报警的写一条“已手动复位”
+    updateAlarmLamp();
+}
+
+void CrdsWorkbench::updateAlarmLamp()
+{
+    const crds::alarm::Monitor &m = m_alarms.monitor();
+    m_alarmLamp->setText(u("● %1").arg(QString::fromStdString(m_alarms.statusText())));
+    QString style;
+    if (!m.anyActive())
+        style = QStringLiteral("color:#2e7d32;padding:2px 6px;");
+    else if (m.soundOn() && m_alarmPhase % 2 == 0)
+        style = QStringLiteral("color:white;background:#c62828;font-weight:bold;padding:2px 6px;");
+    else
+        style = QStringLiteral("color:#c62828;font-weight:bold;padding:2px 6px;");
+    m_alarmLamp->setStyleSheet(style);
+    m_aAlarmAck->setEnabled(m.soundOn());
+    m_aAlarmReset->setEnabled(m.anyActive());
 }
