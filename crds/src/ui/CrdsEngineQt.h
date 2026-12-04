@@ -55,6 +55,7 @@ private:
     crds::SimDigitizer *m_sim = nullptr;
     QTimer m_timer;
     int m_statsTick = 0;
+    bool m_draining = false;  // drain 发信号期间接收方又调 stop() 时不嵌套取数，避免打乱先后顺序
 
     std::mutex m_mutex;  // 保护下面这些缓冲
     std::shared_ptr<const crds::DisplayFrame> m_frame;
@@ -65,6 +66,12 @@ private:
         double conc = 0.0, concK = 0.0;
     };
     QVector<Spectrum> m_spectra;
-    QVector<QPair<int, QString>> m_faults;
+    // 故障连同它放进缓冲时已有的拟合结果条数：drain 时按产生顺序与拟合结果交错发送（crds::emitInOrder）
+    struct PendingFault {
+        int code = 0;
+        QString message;
+        int rowsBefore = 0;
+    };
+    QVector<PendingFault> m_faults;
     QVector<QPair<int, QString>> m_logs;
 };

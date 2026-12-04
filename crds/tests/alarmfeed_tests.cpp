@@ -1,6 +1,8 @@
 // 报警接入测试（S2.8b-2a）：引擎接收计数 → 采集中断判定、拟合 → 光路失锁、
-// 固定波长 / 扫描模式的浓度来源、τ0 未标定时不判浓度、故障转发与弹窗去重、状态文字、配置校验
+// 固定波长 / 扫描模式的浓度来源、τ0 未标定时不判浓度、故障转发与弹窗去重、状态文字、配置校验、
+// 同一批取出的拟合与故障按产生顺序送达
 #include "engine/AlarmFeed.h"
+#include "engine/EventOrder.h"
 
 #include <cstdio>
 #include <string>
@@ -197,6 +199,63 @@ void testChannelOpenHeld()
     check(!g.noSignal(), "关闭采集中断报警时退出无信号状态");
 }
 
+// 模拟 CrdsEngineQt::drain：一批拟合结果和故障（各带“放进缓冲时已有的拟合条数”）按产生顺序交给 Feed
+struct BatchFault {
+    FaultCode code;
+    size_t rowsBefore;
+};
+
+void deliverBatch(Feed &f, const std::vector<FitSample> &rows, const std::vector<BatchFault> &faults, int64_t nowMs)
+{
+    emitInOrder(
+        rows.size(), faults.size(), [&faults](size_t i) { return faults[i].rowsBefore; },
+        [&](size_t b, size_t e) {
+            for (size_t k = b; k < e; ++k)
+                f.onFit(rows[k], false, nowMs);
+        },
+        [&](size_t i) { f.onFault(faults[i].code, "无衰荡信号", nowMs); });
+}
+
+void testEmitInOrder()
+{
+    std::printf("[同一批拟合与故障按产生顺序送达]\n");
+    std::string seq;
+    auto run = [&seq](size_t rowCount, const std::vector<size_t> &before) {
+        seq.clear();
+        emitInOrder(
+            rowCount, before.size(), [&before](size_t i) { return before[i]; },
+            [&seq](size_t b, size_t e) { seq += "R" + std::to_string(b) + "-" + std::to_string(e) + " "; },
+            [&seq](size_t i) { seq += "E" + std::to_string(i) + " "; });
+        return seq;
+    };
+    check(run(5, {}) == "R0-5 ", "没有故障：整批一次发送");
+    check(run(0, {0, 0}) == "E0 E1 ", "没有拟合：只发故障");
+    check(run(5, {0, 2, 2, 7}) == "E0 R0-2 E1 E2 R2-5 E3 ", "按位置分段交错；位置超出条数时按条数处理");
+    check(run(4, {3, 1}) == "R0-3 E0 E1 R3-4 ", "位置比前一个小时视为相同，不重发");
+    check(run(3, {3}) == "R0-3 E0 ", "故障在最后：不发空段");
+
+    // Codex 审查 #73：断路前的旧拟合和断路故障在同一批取出，旧拟合不能解除无信号状态
+    Feed f;
+    check(f.setConfig(acqOnly(), ConcSource::Kalman, 0), "设置配置");
+    f.setRunning(true, 0);
+    f.onReceivedCount(100, 500);
+    deliverBatch(f, {fit(true, 100, 0, 0), fit(true, 100, 0, 0)}, {{FaultCode::ChannelOpen, 2}}, 1000);
+    check(f.noSignal() && f.monitor().active(Kind::Acquisition), "同一批里先拟合后断路：保持无信号状态和采集中断报警");
+    std::vector<Event> ev = f.takeEvents();
+    check(ev.size() == 1 && ev[0].raised, "只有一条报警事件，没有被旧拟合恢复");
+    for (int t = 1500; t <= 6000; t += 500) {
+        f.onReceivedCount(static_cast<uint64_t>(t), t);
+        f.tick(t);
+    }
+    check(f.monitor().active(Kind::Acquisition) && f.takeEvents().empty(), "之后平直波形的计数增长不清除报警");
+
+    // 同一批里先断路、后有新拟合：信号确实回来了，恢复
+    deliverBatch(f, {fit(true, 100, 0, 0)}, {{FaultCode::ChannelOpen, 0}}, 6500);
+    check(!f.noSignal() && !f.monitor().active(Kind::Acquisition), "同一批里断路之后的新拟合判定恢复");
+    ev = f.takeEvents();
+    check(ev.size() == 1 && !ev[0].raised, "一条恢复事件");
+}
+
 void testFitQuality()
 {
     std::printf("[拟合 → 光路失锁]\n");
@@ -373,6 +432,7 @@ int main()
 {
     testReceivedCount();
     testChannelOpenHeld();
+    testEmitInOrder();
     testFitQuality();
     testConcentrationFixed();
     testConcentrationSpectrum();
