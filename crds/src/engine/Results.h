@@ -67,19 +67,23 @@ struct DisplayFrame {
 class ResultWriter {
 public:
     ~ResultWriter();
-    // 在 root/YYYY-MM-DD/<sampleId>/ 下建 fit_/rejected_/stats_HHMMSS.txt，meta 写进表头
+    // 在 root/YYYY-MM-DD/<sampleId>/ 下建 fit_/rejected_/stats_HHMMSS.txt，meta 写进表头。
+    // 时间戳 HHMMSS（冲突时加 _2、_3…）也避开同目录已有的 raw_<时间戳>.tdms，供原始波形 TDMS 共用
     bool open(const std::string &root, const std::string &sampleId,
               const std::vector<std::pair<std::string, std::string>> &meta, std::string *err);
     void writeFit(const FitRow &r);   // valid 写 fit_，否则写 rejected_（低质量单独归档）
     void writeGroup(const GroupRow &g);
     void flush();
     void close();                     // 关闭后把文件设为只读
+    void abandon();                   // 关闭并删除本次刚建的结果文件（开始录制的后续步骤失败时用）
     bool isOpen() const { return m_open; }
     std::string directory() const { return m_dir; }
+    std::string stamp() const { return m_stamp; }  // 本次文件名里的时间戳，例如 "153012" 或 "153012_2"
 
 private:
     bool m_open = false;
     std::string m_dir;
+    std::string m_stamp;
     std::vector<std::string> m_paths;
     std::ofstream m_fit, m_rejected, m_stats;
 };

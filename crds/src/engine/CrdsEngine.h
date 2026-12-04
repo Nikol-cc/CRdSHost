@@ -6,6 +6,7 @@
 #include "../algo/Analysis.h"
 #include "../algo/ExpFit.h"
 #include "../dsp/Dsp.h"
+#include "RawTdms.h"
 #include "Results.h"
 
 #include <atomic>
@@ -43,6 +44,14 @@ struct EngineStats {
     double fitsPerSecond = 0.0;
     double tau0_us = 0.0;
     bool recording = false;
+    uint64_t rawTdmsRecords = 0;  // 本次录制已写进原始波形 TDMS 的条数
+    uint64_t rawTdmsBytes = 0;    // 本次录制原始波形 TDMS 的字节数（含已分卷关闭的文件）
+    bool rawTdmsActive = false;   // 正在写原始波形 TDMS（未开启或写入失败后为 false）
+};
+
+// 录制选项（开始录制时生效）
+struct RecordingOptions {
+    RawTdmsOptions rawTdms;  // 原始波形 TDMS：模式、单文件上限（S2.4b，docs/tdms.md 第 5 节）
 };
 
 class CrdsEngine {
@@ -83,7 +92,10 @@ public:
     bool calibrating() const { return m_calibActive.load(); }
     void setTau0us(double tau0_us);
 
-    bool startRecording(const std::string &root, const std::string &sampleId, std::string *err);
+    // 开始录制：TXT 结果写到 root/日期/样品编号/；opt.rawTdms.mode 不为 Off 时同目录另写 raw_<时间>.tdms。
+    // TDMS 打不开时整次录制失败（已建的 TXT 文件删除）；录制中 TDMS 写入失败只停 TDMS、记错误日志，TXT 照常
+    bool startRecording(const std::string &root, const std::string &sampleId, std::string *err,
+                        const RecordingOptions &opt = RecordingOptions());
     void stopRecording();
     bool recording() const { return m_recording.load(); }
 
@@ -98,6 +110,8 @@ private:
     void finishGroup(int64_t timeMs);
     void completeSpectrum();
     void emitLog(int level, const std::string &msg);
+    // 处理线程调用。groupStart：这条是否开始了在线平均的新一组（见 RawTdmsWriter::write）
+    void writeRawTdms(const Record &r, int averagesApplied, bool groupStart = true);
 
     std::unique_ptr<IDigitizer> m_digitizer;
     Callbacks m_cb;
@@ -149,6 +163,12 @@ private:
     ResultWriter m_writer;
     std::atomic<bool> m_recording{false};
     int64_t m_lastFlushMs = 0;
+    // 原始波形 TDMS：写入器受 m_writerMutex 保护；模式和计数用原子量，处理线程和界面读统计时不用加锁
+    RawTdmsWriter m_raw;
+    bool m_rawRequested = false;  // 本次录制开了 TDMS（受 m_writerMutex 保护）
+    std::atomic<int> m_rawMode{static_cast<int>(RawTdmsMode::Off)};
+    std::atomic<uint64_t> m_rawRecords{0};
+    std::atomic<uint64_t> m_rawBytes{0};
 };
 
 int64_t nowMs();

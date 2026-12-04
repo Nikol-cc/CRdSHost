@@ -162,6 +162,18 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     m_sample = new QLineEdit(QStringLiteral("S001"));
     m_fields.insert(QStringLiteral("store.sample"), m_sample);
     f->addRow(u("样品编号"), m_sample);
+    // 原始波形 TDMS（S2.4b）：下标顺序与 crds::RawTdmsMode 一致，存模板时按下标保存
+    m_rawTdms = new QComboBox;
+    m_rawTdms->addItem(u("不保存"));
+    m_rawTdms->addItem(u("平均后波形（每次拟合一条）"));
+    m_rawTdms->addItem(u("每条原始波形（数据量大）"));
+    m_rawTdms->setToolTip(u("与 TXT 结果存在同一目录，文件名 raw_时间.tdms；开始录制时生效。\n"
+                            "平均后波形为去毛刺前的数据，离线批量分析时平均次数填 1；\n"
+                            "每条原始波形按 4 字节/点计，例如 4000 点 × 500 次/秒约 8 MB/s"));
+    m_fields.insert(QStringLiteral("store.rawTdms"), m_rawTdms);
+    f->addRow(u("原始波形 TDMS"), m_rawTdms);
+    QSpinBox *maxMb = integer(f, "store.rawTdmsMaxMB", u("单个 TDMS 上限"), 16, 4096, 512, u(" MB"));
+    maxMb->setToolTip(u("超过后自动分卷（_p2、_p3…）；波形点数、采样率、触发位置或平均次数变化时也会分卷"));
 
     // ---- 仿真 ----
     f = group(right, u("仿真采集卡"));
@@ -387,6 +399,18 @@ QString ParamPage::dataRoot() const
 QString ParamPage::sampleId() const
 {
     return m_sample->text();
+}
+
+crds::RecordingOptions ParamPage::recordingOptions() const
+{
+    crds::RecordingOptions o;
+    switch (m_rawTdms->currentIndex()) {
+    case 1: o.rawTdms.mode = crds::RawTdmsMode::Averaged; break;
+    case 2: o.rawTdms.mode = crds::RawTdmsMode::Raw; break;
+    default: o.rawTdms.mode = crds::RawTdmsMode::Off; break;
+    }
+    o.rawTdms.maxFileBytes = static_cast<uint64_t>(i(QStringLiteral("store.rawTdmsMaxMB"))) * 1024u * 1024u;
+    return o;
 }
 
 void ParamPage::setTau0us(double tau0_us, const QString &calibrationKey)
