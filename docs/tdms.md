@@ -54,7 +54,7 @@ w.close();
 |---|---|---|
 | 通道 | `wf_start_time`（时间戳）、`wf_increment`（double，秒）、`wf_start_offset`（double，秒）、`wf_samples`（int32） | LabVIEW 波形属性，`setWaveformProperties` 一次设好；LabVIEW / DIAdem 据此显示时间轴 |
 | 通道 | `unit_string` | 单位，例如 `V` |
-| 文件 / 组 | 采集参数、腔长、平均次数、R² 阈值、温压流速等 | S2.4b 接引擎时按 `ResultWriter` 的元数据逐项写入 |
+| 文件 | 腔长、τ0、R² 阈值、采集卡、样品编号、模式、平均次数等 | 录制时按 `ResultWriter` 的元数据逐项写入（第 5 节）；温压流速等在 S2.9c 接入 |
 
 ## 3. 读取器 `tdms::readFile`
 
@@ -84,7 +84,40 @@ python3 crds/tools/tdms_check.py crds_example.tdms  # 最后一行打印 OK 即�
 
 有 LabVIEW / DIAdem / Excel TDM 插件的话，直接打开 `crds_example.tdms`，应看到组 `raw`、`adc`，`signal` 3000 点、时间轴间隔 0.1 µs。
 
-## 5. 后续
+## 5. 录制时写原始波形（S2.4b）
 
-- **S2.4b**：录制时把原始波形（和平均后波形）写成 TDMS，参数页加开关，元数据写进文件 / 组属性；文件关闭后设为只读（与 TXT 一致）
-- **S2.7**：离线批量分析导入 TDMS
+代码：`crds/src/engine/RawTdms.{h,cpp}`（`crds::RawTdmsWriter`），引擎 `CrdsEngine::startRecording(root, sampleId, err, RecordingOptions)` 调用；测试 `crds/tests/rawtdms_tests.cpp`（`crds_rawtdms_tests`）。
+
+### 模式（参数页“数据存储 → 原始波形 TDMS”，开始录制时生效）
+
+| 模式 | 写什么 | 每条 | 离线批量分析 |
+|---|---|---|---|
+| 不保存（默认） | 不写 TDMS | — | — |
+| 平均后波形 | 叠加平均后、**去毛刺前**的波形 | 每次拟合一条 | 平均次数填 1，去毛刺参数可重新调 |
+| 每条原始波形 | 每次触发的原始波形 | 每次触发一条 | 平均次数按需要填 |
+
+数据量按 4 字节 / 点估算：4000 点 × 500 次/秒的原始波形约 8 MB/s；平均 10 次后约 0.8 MB/s。写入在处理线程里进行，磁盘太慢时队列会丢数（状态栏“丢弃”增加）。
+
+### 文件
+
+- 与 TXT 结果同目录、同时间戳：`根目录/日期/样品编号/raw_<HHMMSS>.tdms`。TXT 选时间戳时会避开同目录已有的 `raw_<时间戳>.tdms`；目标文件已存在时不覆盖，开始录制失败
+- **分卷**：波形点数、采样间隔、触发位置或已平均条数与本卷不同时，或本卷将超过单文件上限（参数页“单个 TDMS 上限”，默认 512 MB）时，关闭本卷，新开 `raw_<时间戳>_p2.tdms`、`_p3`…；每卷单独可读。离线批量分析一次读入整个文件，所以上限不宜设太大
+- **每条原始波形模式与平均组对齐**：离线批量分析每个文件单独叠加平均，所以按大小分卷只在在线平均一组的第一条之前分，一组不会被拆到两卷（一卷最多超出上限一组的大小）；开始录制时在线平均器里已有的半组，其后半不写进 TDMS。这样每卷按录制时的平均次数离线分析，结果与在线逐条一致（录制开始时那组除外）。录制中途改平均次数时，离线分析需按改动前后分别处理
+- 停止录制后所有卷设为只读（与 TXT 一致）
+
+### 内容（与 `docs/batch-analysis.md` 第 2 节的约定一致）
+
+- 组 `raw`：`signal`（float，V，各条首尾相接，带 `wf_start_time`（本卷第一条的时间）、`wf_increment`、`wf_start_offset`、`wf_samples`、`unit_string = V`），以及每条一个值的 `seq`（uint64）、`host_time_ms`（int64）、`wavenumber`（double）、`scan_index`（int32）、`scan_cycle`（uint64）、`config_version`（uint64）
+- 文件属性：与 TXT 表头相同的元数据（`cavity_length_m`、`sample_index`、`sample_thickness_m`、`front_mirror_T`、`detector_response_V_per_W`、`tau0_us`、`kpeak_cm-1_per_ppm`、`r2_threshold`、`guard_us`，均为 double；`digitizer` 字符串），以及 `sample_id`、`raw_mode`（`averaged` / `raw`）、`averages_applied`（int32，每条已平均的条数）、`part`（int32，卷号）、`created`（时间戳，本卷第一条的时间）
+- 每条波形写一段，第一段之后只写原始数据（每条多 28 字节段头）；每段写完立即刷盘，断电最多丢正在写的一条，读取时按截断文件处理
+- 不写 TTL 波形；辅助设备（温压流速等）元数据在 S2.9c 接入
+
+### 出错
+
+- 开始录制时 TDMS 建不了：整次录制不开始，删除刚建的 TXT 文件，弹窗说明原因
+- 录制中写入失败（磁盘满、目录被删、分卷时文件已存在等）：只停 TDMS，日志里记错误，TXT 照常录制；状态栏显示“TDMS … 已停写”
+
+## 6. 后续
+
+- **S2.7b**：离线批量分析接入界面
+- **S2.9c**：辅助设备元数据写进 TDMS 属性

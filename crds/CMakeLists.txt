@@ -31,6 +31,8 @@ add_library(crds_core STATIC
     src/engine/Results.cpp    src/engine/Results.h
     src/engine/CrdsEngine.cpp src/engine/CrdsEngine.h
     src/engine/Tdms.cpp       src/engine/Tdms.h
+    # 录制时写原始波形 TDMS（S2.4b）
+    src/engine/RawTdms.cpp    src/engine/RawTdms.h
     src/engine/Xlsx.cpp       src/engine/Xlsx.h
     # 外部辅助设备：辅助传感器、激光扫描（S2.9a）
     src/acq/AuxDevices.cpp    src/acq/AuxDevices.h
@@ -105,6 +107,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_tdms_path_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_tdms_path_tests COMMAND crds_tdms_path_tests)
+
+    # 录制原始波形 TDMS：两种模式、批量分析读回、分卷、不覆盖、写入失败只停 TDMS、只读（S2.4b）
+    add_executable(crds_rawtdms_tests tests/rawtdms_tests.cpp)
+    target_link_libraries(crds_rawtdms_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_rawtdms_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_rawtdms_tests COMMAND crds_rawtdms_tests)
 
     # Voigt 线型与拟合、谱线拼接、积分面积浓度（S2.5a）
     add_executable(crds_voigt_tests tests/voigt_tests.cpp)

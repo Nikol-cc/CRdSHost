@@ -82,13 +82,16 @@ bool ResultWriter::open(const std::string &root, const std::string &sampleId,
     std::lock_guard<std::mutex> nameLock(s_nameMutex);
     const std::string base = fmtTime("%H%M%S");
     fs::path pFit, pRej, pSta;
+    std::string stamp;
     bool found = false;
     for (int n = 1; n <= 999 && !found; ++n) {
-        const std::string stamp = n == 1 ? base : base + "_" + std::to_string(n);
+        stamp = n == 1 ? base : base + "_" + std::to_string(n);
         pFit = dir / ("fit_" + stamp + ".txt");
         pRej = dir / ("rejected_" + stamp + ".txt");
         pSta = dir / ("stats_" + stamp + ".txt");
-        found = !fs::exists(pFit, ec) && !fs::exists(pRej, ec) && !fs::exists(pSta, ec);
+        // 原始波形 TDMS 用同一个时间戳（raw_<stamp>.tdms），一并避开
+        const fs::path pRaw = dir / ("raw_" + stamp + ".tdms");
+        found = !fs::exists(pFit, ec) && !fs::exists(pRej, ec) && !fs::exists(pSta, ec) && !fs::exists(pRaw, ec);
     }
     if (!found) {
         if (err)
@@ -122,6 +125,7 @@ bool ResultWriter::open(const std::string &root, const std::string &sampleId,
     writeMeta(m_stats, "group statistics", kStatsHeader);
 
     m_dir = dir.u8string();
+    m_stamp = stamp;
     m_paths = {pFit.u8string(), pRej.u8string(), pSta.u8string()};
     m_open = true;
     return true;
@@ -155,6 +159,20 @@ void ResultWriter::flush()
     m_fit.flush();
     m_rejected.flush();
     m_stats.flush();
+}
+
+void ResultWriter::abandon()
+{
+    if (!m_open)
+        return;
+    m_fit.close();
+    m_rejected.close();
+    m_stats.close();
+    std::error_code ec;
+    for (const auto &p : m_paths)
+        fs::remove(fs::u8path(p), ec);
+    m_paths.clear();
+    m_open = false;
 }
 
 void ResultWriter::close()

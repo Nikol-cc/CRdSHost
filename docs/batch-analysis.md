@@ -28,7 +28,7 @@ TXT 导入时逐行检查数值，任何一行不合格整个文件报错（带�
 
 ## 2. TDMS 原始波形约定
 
-工作台目前还不写原始波形 TDMS（S2.4b 接入）。批量分析按下面的约定读取，**S2.4b 写入时按同一约定**：
+工作台录制时可另存原始波形 TDMS（S2.4b，`docs/tdms.md` 第 5 节），写入按下面的约定，批量分析按同一约定读取。工作台写的文件：“平均后波形”模式（文件属性 `raw_mode = averaged`）分析时 `averages` 填 1；“每条原始波形”模式（`raw_mode = raw`）按需要的条数平均。文件属性 `averages_applied` 是文件里每条波形已平均的条数：
 
 - 组 `raw`、通道 `signal`：各条波形首尾相接（float 或 double，单位 V），每条点数相同
 - `signal` 的通道属性（LabVIEW 波形属性，`tdms::Writer::setWaveformProperties` 一次写好）：
