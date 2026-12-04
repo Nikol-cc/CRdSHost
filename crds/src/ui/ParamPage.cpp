@@ -22,6 +22,8 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace {
 
 QString u(const char *s)
@@ -62,6 +64,7 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     const crds::AcqConfig ac;
     const crds::ProcParams pp;
     const crds::SimParams sp;
+    const crds::alarm::Config al;
 
     // ---- 采集卡（规格书 3.2-1：按序列号识别、多卡切换）----
     QFormLayout *f = group(left, u("采集卡"));
@@ -119,7 +122,8 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     // ---- 拟合与报警 ----
     f = group(left, u("拟合与报警"));
     dbl(f, "fit.r2", u("R² 有效阈值"), 0.5, 1.0, pp.r2Threshold, 5);
-    dbl(f, "fit.snr", u("SNR 报警阈值"), 0.0, 1e6, pp.snrThreshold, 1);
+    QDoubleSpinBox *snr = dbl(f, "fit.snr", u("SNR 报警阈值"), 0.0, 1e6, pp.snrThreshold, 1);
+    snr->setToolTip(u("低于此值的拟合算“不合格”：连续低 SNR 提示调光路，也用于“光路失锁”报警"));
     dbl(f, "fit.kalmanQ", u("卡尔曼过程噪声 Q"), 0.0, 1e6, pp.kalmanQ, 4, u(" ppm²"));
     dbl(f, "fit.kalmanR", u("卡尔曼测量噪声 R"), 1e-6, 1e6, pp.kalmanR, 4, u(" ppm²"));
 
@@ -174,6 +178,36 @@ ParamPage::ParamPage(QWidget *parent) : QWidget(parent)
     f->addRow(u("原始波形 TDMS"), m_rawTdms);
     QSpinBox *maxMb = integer(f, "store.rawTdmsMaxMB", u("单个 TDMS 上限"), 16, 4096, 512, u(" MB"));
     maxMb->setToolTip(u("超过后自动分卷（_p2、_p3…）；波形点数、采样率、触发位置或平均次数变化时也会分卷"));
+
+    // ---- 报警（规格书 3.11-3，S2.8b-2a；判定规则见 docs/alarm-backup.md）----
+    f = group(mid, u("报警（声光 + 弹窗）"));
+    check(f, "alarm.concHighOn", u("浓度超上限报警"), al.concHighEnabled);
+    dbl(f, "alarm.concHigh", u("浓度上限"), -1e6, 1e9, al.concHigh_ppm, 3, u(" ppm"));
+    check(f, "alarm.concLowOn", u("浓度低于下限报警"), al.concLowEnabled);
+    dbl(f, "alarm.concLow", u("浓度下限"), -1e6, 1e9, al.concLow_ppm, 3, u(" ppm"));
+    QDoubleSpinBox *hyst = dbl(f, "alarm.concHyst", u("恢复回差"), 0.0, 1e6, al.concHysteresis_ppm, 3, u(" ppm"));
+    hyst->setToolTip(u("报警后要回到 [下限 + 回差, 上限 − 回差] 以内才恢复，避免在限值附近反复报警"));
+    integer(f, "alarm.concN", u("连续超限点数"), 1, 100000, al.concConsecutive);
+    // 下标与 crds::alarm::ConcSource 一致（模板里存的是下标）：0 卡尔曼平滑，1 未平滑
+    m_alarmConc = new QComboBox;
+    m_alarmConc->addItem(u("卡尔曼平滑后的浓度"));
+    m_alarmConc->addItem(u("未平滑的浓度"));
+    m_alarmConc->setToolTip(u("固定波长：每次有效拟合一个点；波长扫描：每个扫描周期一个点。\n"
+                              "τ0 未标定或空腔标定中不判浓度"));
+    m_fields.insert(QStringLiteral("alarm.concSource"), m_alarmConc);
+    f->addRow(u("判定用浓度"), m_alarmConc);
+    check(f, "alarm.lockOn", u("光路失锁报警"), al.lockEnabled);
+    integer(f, "alarm.lockBad", u("连续不合格拟合"), 1, 100000, al.lockBadFits, u(" 次"));
+    integer(f, "alarm.lockRecover", u("恢复需连续合格"), 1, 100000, al.lockRecoverFits, u(" 次"));
+    dbl(f, "alarm.lockTimeout", u("无合格拟合超时"), 1.0, 86400.0, static_cast<double>(al.lockNoGoodFitMs) / 1000.0,
+        1, u(" s"));
+    check(f, "alarm.acqOn", u("采集中断报警"), al.acqEnabled);
+    // 下限 2 s：接收计数约 0.5 s 送到界面一次，超时太短会在界面忙时误报
+    dbl(f, "alarm.acqTimeout", u("无数据超时"), 2.0, 86400.0, static_cast<double>(al.acqNoDataMs) / 1000.0, 1,
+        u(" s"));
+    auto *alarmHint = new QLabel(u("“合格拟合”= 通过 R² 筛选且 SNR ≥ 左侧 SNR 报警阈值。\n点“应用参数”后生效"));
+    alarmHint->setStyleSheet(QStringLiteral("color:#777;"));
+    f->addRow(QString(), alarmHint);
 
     // ---- 仿真 ----
     f = group(right, u("仿真采集卡"));
@@ -411,6 +445,30 @@ crds::RecordingOptions ParamPage::recordingOptions() const
     }
     o.rawTdms.maxFileBytes = static_cast<uint64_t>(i(QStringLiteral("store.rawTdmsMaxMB"))) * 1024u * 1024u;
     return o;
+}
+
+crds::alarm::Config ParamPage::alarmConfig() const
+{
+    crds::alarm::Config c;
+    c.concHighEnabled = b(QStringLiteral("alarm.concHighOn"));
+    c.concHigh_ppm = d(QStringLiteral("alarm.concHigh"));
+    c.concLowEnabled = b(QStringLiteral("alarm.concLowOn"));
+    c.concLow_ppm = d(QStringLiteral("alarm.concLow"));
+    c.concHysteresis_ppm = d(QStringLiteral("alarm.concHyst"));
+    c.concConsecutive = i(QStringLiteral("alarm.concN"));
+    c.lockEnabled = b(QStringLiteral("alarm.lockOn"));
+    c.snrThreshold = d(QStringLiteral("fit.snr"));  // 与引擎的低 SNR 提示用同一个门限
+    c.lockBadFits = i(QStringLiteral("alarm.lockBad"));
+    c.lockRecoverFits = i(QStringLiteral("alarm.lockRecover"));
+    c.lockNoGoodFitMs = static_cast<int64_t>(std::llround(d(QStringLiteral("alarm.lockTimeout")) * 1000.0));
+    c.acqEnabled = b(QStringLiteral("alarm.acqOn"));
+    c.acqNoDataMs = static_cast<int64_t>(std::llround(d(QStringLiteral("alarm.acqTimeout")) * 1000.0));
+    return c;
+}
+
+crds::alarm::ConcSource ParamPage::alarmConcSource() const
+{
+    return m_alarmConc->currentIndex() == 1 ? crds::alarm::ConcSource::Raw : crds::alarm::ConcSource::Kalman;
 }
 
 void ParamPage::setTau0us(double tau0_us, const QString &calibrationKey)
