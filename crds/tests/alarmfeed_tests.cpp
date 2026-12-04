@@ -121,6 +121,82 @@ void testReceivedCount()
     check(g.monitor().active(Kind::Acquisition), "计数回到 0 不算收到数据");
 }
 
+void testChannelOpenHeld()
+{
+    std::printf("[通道断路：计数增长不算恢复]\n");
+    Feed f;
+    check(f.setConfig(acqOnly(), ConcSource::Kalman, 0), "设置配置");
+    f.setRunning(true, 0);
+    f.onReceivedCount(100, 500);
+    f.onFault(FaultCode::ChannelOpen, "无衰荡信号", 1000);
+    check(f.monitor().active(Kind::Acquisition) && f.noSignal(), "断路立即报采集中断并进入无信号状态");
+    std::vector<Event> ev = f.takeEvents();
+    check(ev.size() == 1 && ev[0].raised, "一条报警事件");
+    f.monitor().acknowledge(Kind::Acquisition);
+
+    // 断路期间采集卡仍在送平直波形：计数持续增长，引擎每 5 s 再报一次无信号
+    for (int t = 1500; t <= 20000; t += 500) {
+        f.onReceivedCount(static_cast<uint64_t>(t), t);
+        if (t % 5000 == 0)
+            f.onFault(FaultCode::ChannelOpen, "无衰荡信号", t);
+        f.tick(t);
+    }
+    check(f.monitor().active(Kind::Acquisition), "断路期间计数增长不清除报警");
+    check(f.takeEvents().empty(), "断路期间不反复产生“报警→恢复”事件");
+    check(f.monitor().acknowledged(Kind::Acquisition) && !f.monitor().soundOn(), "确认消音保持有效");
+
+    // 信号回来：有拟合结果后退出无信号状态并恢复
+    f.onFit(fit(true, 100, 0, 0), false, 20500);
+    check(!f.noSignal() && !f.monitor().active(Kind::Acquisition), "再有拟合结果后恢复");
+    ev = f.takeEvents();
+    check(ev.size() == 1 && !ev[0].raised, "一条恢复事件");
+    f.onReceivedCount(30000, 21000);
+    f.tick(23000);
+    check(!f.monitor().active(Kind::Acquisition), "恢复后计数增长重新算收到数据");
+
+    // 重新开始采集退出无信号状态
+    f.onFault(FaultCode::ChannelOpen, "", 24000);
+    check(f.noSignal(), "再次断路");
+    f.setRunning(false, 24500);
+    f.setRunning(true, 25000);
+    check(!f.noSignal(), "重新开始采集退出无信号状态");
+    f.takeEvents();
+
+    // 复位报警：报警清除，但信号仍没有时计数增长仍不算数据，超时后再报采集中断
+    f.onFault(FaultCode::ChannelOpen, "", 25500);
+    f.monitor().reset(26000);
+    check(f.noSignal() && !f.monitor().active(Kind::Acquisition), "复位清除报警，无信号状态保留");
+    f.takeEvents();
+    f.onReceivedCount(10, 26500);
+    f.onReceivedCount(20, 28000);
+    f.tick(28000);
+    check(!f.monitor().active(Kind::Acquisition), "复位后无数据超时以内不报警");
+    f.onReceivedCount(30, 29500);
+    f.tick(29500);
+    check(f.monitor().active(Kind::Acquisition), "复位后信号仍没有，超时再报采集中断");
+    f.onFit(fit(true, 100, 0, 0), false, 30000);
+    check(!f.noSignal() && !f.monitor().active(Kind::Acquisition), "信号回来后恢复");
+
+    // 其他故障不进入无信号状态；采集中断报警关闭或未运行时也不进入
+    Feed g;
+    g.setConfig(acqOnly(), ConcSource::Kalman, 0);
+    g.setRunning(true, 0);
+    g.onFault(FaultCode::TriggerLost, "", 100);
+    check(!g.noSignal(), "触发丢失不进入无信号状态");
+    g.onReceivedCount(5, 200);
+    check(!g.monitor().active(Kind::Acquisition), "触发恢复后计数增长清除报警");
+    Config off = acqOnly();
+    off.acqEnabled = false;
+    g.setConfig(off, ConcSource::Kalman, 300);
+    g.onFault(FaultCode::ChannelOpen, "", 400);
+    check(!g.noSignal(), "采集中断报警关闭时不进入无信号状态");
+    g.setConfig(acqOnly(), ConcSource::Kalman, 500);
+    g.onFault(FaultCode::ChannelOpen, "", 600);
+    check(g.noSignal(), "重新开启后断路进入无信号状态");
+    g.setConfig(off, ConcSource::Kalman, 700);
+    check(!g.noSignal(), "关闭采集中断报警时退出无信号状态");
+}
+
 void testFitQuality()
 {
     std::printf("[拟合 → 光路失锁]\n");
@@ -296,6 +372,7 @@ void testConfig()
 int main()
 {
     testReceivedCount();
+    testChannelOpenHeld();
     testFitQuality();
     testConcentrationFixed();
     testConcentrationSpectrum();
