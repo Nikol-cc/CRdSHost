@@ -45,6 +45,8 @@ add_library(crds_core STATIC
     # 报警判定、定时备份（S2.8b-1）
     src/engine/Alarms.cpp     src/engine/Alarms.h
     src/engine/Backup.cpp     src/engine/Backup.h
+    # 报警接入：引擎输出 → 报警判定、浓度来源、状态文字（S2.8b-2a）
+    src/engine/AlarmFeed.cpp  src/engine/AlarmFeed.h
 )
 target_include_directories(crds_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # CMAKE_DL_LIBS：Linux 上 dlopen 所需的 libdl（Windows 为空）
@@ -181,6 +183,14 @@ if(CRDS_BUILD_TESTS)
         target_compile_options(crds_alarm_tests PRIVATE /utf-8)
     endif()
     add_test(NAME crds_alarm_tests COMMAND crds_alarm_tests)
+
+    # 报警接入：接收计数、拟合质量、浓度来源、τ0 未标定、故障弹窗去重、状态文字（S2.8b-2a）
+    add_executable(crds_alarmfeed_tests tests/alarmfeed_tests.cpp)
+    target_link_libraries(crds_alarmfeed_tests PRIVATE crds_core)
+    if(MSVC)
+        target_compile_options(crds_alarmfeed_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME crds_alarmfeed_tests COMMAND crds_alarmfeed_tests)
 
     # 定时备份：增量镜像、只读属性、中文路径、目录互相包含时拒绝、定时器（S2.8b-1）
     add_executable(crds_backup_tests tests/backup_tests.cpp)

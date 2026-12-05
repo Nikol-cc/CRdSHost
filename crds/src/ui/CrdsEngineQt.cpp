@@ -1,5 +1,7 @@
 #include "CrdsEngineQt.h"
 
+#include "engine/EventOrder.h"
+
 CrdsEngineQt::CrdsEngineQt(QObject *parent) : QObject(parent)
 {
     // 启动时默认仿真卡；参数页选了 NI 卡时，工作台在自检 / 开始采集前再切换
@@ -34,7 +36,7 @@ CrdsEngineQt::CrdsEngineQt(QObject *parent) : QObject(parent)
     cb.fault = [this](crds::FaultCode c, const std::string &msg) {
         std::lock_guard<std::mutex> lk(m_mutex);
         if (m_faults.size() < 1000)
-            m_faults.push_back({static_cast<int>(c), QString::fromStdString(msg)});
+            m_faults.push_back({static_cast<int>(c), QString::fromStdString(msg), static_cast<int>(m_rows.size())});
     };
     cb.log = [this](int level, const std::string &msg) {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -116,11 +118,18 @@ void CrdsEngineQt::stop()
 
 void CrdsEngineQt::drain()
 {
+    // 接收方处理信号时可能调 stop()（例如掉线自动停止），stop() 又会调 drain()：
+    // 嵌套取数会让新数据比本批剩下的旧数据先发出去。这里直接返回，剩下的由下一次定时器取走
+    if (m_draining)
+        return;
+    m_draining = true;
+
     std::shared_ptr<const crds::DisplayFrame> frame;
     QVector<crds::FitRow> rows;
     QVector<crds::GroupRow> groups;
     QVector<Spectrum> spectra;
-    QVector<QPair<int, QString>> faults, logs;
+    QVector<PendingFault> faults;
+    QVector<QPair<int, QString>> logs;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
         frame.swap(m_frame);
@@ -132,12 +141,27 @@ void CrdsEngineQt::drain()
     }
     for (const auto &l : std::as_const(logs))
         emit logMessage(l.first, l.second);
-    for (const auto &f : std::as_const(faults))
-        emit faultRaised(f.first, f.second);
+    // 故障和拟合结果按产生顺序交错发送：断路前的旧拟合先到，断路后的新拟合后到，
+    // 报警判定才不会拿断路之前的拟合当作“信号已恢复”（docs/alarm-backup.md 5.1）
+    const size_t rowCount = static_cast<size_t>(rows.size());
+    crds::emitInOrder(
+        rowCount, static_cast<size_t>(faults.size()),
+        [&faults](size_t i) {
+            const int n = faults.at(static_cast<int>(i)).rowsBefore;
+            return n > 0 ? static_cast<size_t>(n) : size_t(0);
+        },
+        [this, &rows, rowCount](size_t begin, size_t end) {
+            if (begin == 0 && end == rowCount)
+                emit rowsReady(rows);
+            else
+                emit rowsReady(rows.mid(static_cast<int>(begin), static_cast<int>(end - begin)));
+        },
+        [this, &faults](size_t i) {
+            const PendingFault &f = faults.at(static_cast<int>(i));
+            emit faultRaised(f.code, f.message);
+        });
     if (frame)
         emit frameReady(frame);
-    if (!rows.isEmpty())
-        emit rowsReady(rows);
     for (const auto &g : std::as_const(groups))
         emit groupReady(g);
     for (const auto &s : std::as_const(spectra))
@@ -146,4 +170,5 @@ void CrdsEngineQt::drain()
         m_statsTick = 0;
         emit statsUpdated(m_engine.stats());
     }
+    m_draining = false;
 }
